@@ -1,0 +1,56 @@
+# TAM STORE BOT - WhatsApp Bridge Service
+# Systemd service file for Node.js WhatsApp Client (Baileys)
+#
+# Installation:
+#   sudo cp tam-store-wa-bridge.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable tam-store-wa-bridge
+#   sudo systemctl start tam-store-wa-bridge
+#
+# Logs:
+#   journalctl -u tam-store-wa-bridge -f
+
+[Unit]
+Description=TAM Store Bot - WhatsApp Bridge (Baileys)
+Documentation=https://github.com/user/whatsapp-order-telegram-bot
+After=network.target
+Before=tam-store-bot.service
+
+[Service]
+Type=simple
+User=botuser
+Group=botuser
+WorkingDirectory=/opt/tam-store-bot
+
+# Environment
+Environment=NODE_ENV=production
+EnvironmentFile=/opt/tam-store-bot/.env
+
+# Command
+ExecStart=/usr/bin/node wa_client.js
+ExecReload=/bin/kill -HUP $MAINPID
+
+# Restart Policy
+Restart=always
+RestartSec=10
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+# Security Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/tam-store-bot/sessions /opt/tam-store-bot/logs
+
+# Resource Limits
+MemoryMax=256M
+CPUQuota=30%
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=tam-wa-bridge
+
+[Install]
+WantedBy=multi-user.target

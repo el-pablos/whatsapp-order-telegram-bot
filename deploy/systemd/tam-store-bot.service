@@ -1,0 +1,57 @@
+# TAM STORE BOT - Main Python Bot Service
+# Systemd service file for Telegram + Order Management
+#
+# Installation:
+#   sudo cp tam-store-bot.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable tam-store-bot
+#   sudo systemctl start tam-store-bot
+#
+# Logs:
+#   journalctl -u tam-store-bot -f
+
+[Unit]
+Description=TAM Store Bot - Telegram Order Management Bot
+Documentation=https://github.com/user/whatsapp-order-telegram-bot
+After=network.target tam-store-wa-bridge.service
+Wants=tam-store-wa-bridge.service
+
+[Service]
+Type=simple
+User=botuser
+Group=botuser
+WorkingDirectory=/opt/tam-store-bot
+
+# Environment
+Environment=PYTHONUNBUFFERED=1
+Environment=NODE_ENV=production
+EnvironmentFile=/opt/tam-store-bot/.env
+
+# Command
+ExecStart=/usr/bin/python3 main.py
+ExecReload=/bin/kill -HUP $MAINPID
+
+# Restart Policy
+Restart=always
+RestartSec=10
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+# Security Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/tam-store-bot/data /opt/tam-store-bot/logs /opt/tam-store-bot/sessions
+
+# Resource Limits
+MemoryMax=512M
+CPUQuota=50%
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=tam-store-bot
+
+[Install]
+WantedBy=multi-user.target
