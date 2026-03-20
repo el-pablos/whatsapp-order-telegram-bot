@@ -1,0 +1,63 @@
+[Unit]
+Description=TAM Store Bot - WhatsApp Bridge Service (Node.js)
+Documentation=https://github.com/yourusername/whatsapp-order-telegram-bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/.openclaw/workspace/whatsapp-order-telegram-bot
+Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment="NODE_ENV=production"
+
+# Load environment variables from .env file
+EnvironmentFile=/root/.openclaw/workspace/whatsapp-order-telegram-bot/.env
+
+# Start command
+ExecStart=/usr/bin/node /root/.openclaw/workspace/whatsapp-order-telegram-bot/wa_client.js
+
+# Restart policy
+Restart=always
+RestartSec=10s
+StartLimitInterval=5min
+StartLimitBurst=3
+
+# Logging
+StandardOutput=append:/root/.openclaw/workspace/whatsapp-order-telegram-bot/logs/wa-bridge-systemd.log
+StandardError=append:/root/.openclaw/workspace/whatsapp-order-telegram-bot/logs/wa-bridge-systemd-error.log
+
+# Security settings
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=false
+ReadWritePaths=/root/.openclaw/workspace/whatsapp-order-telegram-bot/sessions
+ReadWritePaths=/root/.openclaw/workspace/whatsapp-order-telegram-bot/logs
+ReadWritePaths=/root/.openclaw/workspace/whatsapp-order-telegram-bot/.pids
+
+# Resource limits
+MemoryLimit=256M
+CPUQuota=50%
+TasksMax=50
+
+# Timeouts
+TimeoutStartSec=60s
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=multi-user.target
+
+# =============================================================
+# Installation:
+#   sudo cp systemd/tam-store-wa-bridge.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable tam-store-wa-bridge.service
+#   sudo systemctl start tam-store-wa-bridge.service
+#
+# Commands:
+#   sudo systemctl status tam-store-wa-bridge
+#   sudo systemctl restart tam-store-wa-bridge
+#   sudo systemctl stop tam-store-wa-bridge
+#   sudo journalctl -u tam-store-wa-bridge -f
+# =============================================================
