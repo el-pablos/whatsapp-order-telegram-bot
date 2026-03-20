@@ -83,7 +83,7 @@ class TelegramBotClient:
                 logger.info("Telegram connected successfully")
                 return True
 
-            except (TelegramConnectionError, TelegramTimeoutError, OSError) as e:
+            except (ConnectionError, TimeoutError, OSError) as e:
                 logger.warning(f"Connection attempt {attempt + 1}/{MAX_RETRIES} failed: {e}")
                 if attempt < MAX_RETRIES - 1:
                     backoff = calculate_backoff(attempt)
@@ -114,7 +114,7 @@ class TelegramBotClient:
 
         try:
             await self.client.connect()
-        except (TelegramConnectionError, TelegramTimeoutError, OSError) as e:
+        except (ConnectionError, TimeoutError, OSError) as e:
             logger.error(f"Failed to connect: {e}")
             return False
 
@@ -200,7 +200,7 @@ class TelegramBotClient:
                 # Don't count this as a failed attempt - retry after wait
                 continue
 
-            except (TelegramConnectionError, TelegramTimeoutError, OSError) as e:
+            except (ConnectionError, TimeoutError, OSError) as e:
                 logger.warning(f"Network error in send_get (attempt {attempt + 1}/{max_retries}): {e}")
                 self.connected = False
 
@@ -296,7 +296,7 @@ class TelegramBotClient:
             self._cache_time = datetime.now()
             return all_products
 
-        except (TelegramConnectionError, TelegramTimeoutError) as e:
+        except (ConnectionError, TimeoutError) as e:
             logger.error(f"Network error during scrape: {e}")
             self.connected = False
             # Return cached data as fallback

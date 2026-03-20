@@ -1,11 +1,12 @@
 """
 Database Module - SQLite async operations untuk TAM STORE BOT
 Menggunakan aiosqlite untuk non-blocking database operations
-Enhanced with connection retry, transaction rollback, and error recovery
+Enhanced with connection retry, transaction rollback, error recovery, and metrics
 """
 import aiosqlite
 import asyncio
 import logging
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -14,6 +15,20 @@ from typing import Dict, List, Optional
 from config import BASE_DIR
 
 logger = logging.getLogger(__name__)
+
+# Import metrics - use lazy import to avoid circular dependency
+_metrics = None
+
+def _get_metrics():
+    """Lazy import metrics to avoid circular dependency"""
+    global _metrics
+    if _metrics is None:
+        try:
+            from metrics import metrics as m, MetricNames
+            _metrics = (m, MetricNames)
+        except ImportError:
+            _metrics = (None, None)
+    return _metrics
 
 # Database path
 DATABASE_PATH = BASE_DIR / "data" / "orders.db"
@@ -151,15 +166,17 @@ class Database:
         self,
         query: str,
         params: tuple = (),
-        commit: bool = False
+        commit: bool = False,
+        metric_name: Optional[str] = None
     ) -> aiosqlite.Cursor:
         """
-        Execute query with retry logic and automatic rollback on failure
+        Execute query with retry logic, automatic rollback on failure, and metrics
 
         Args:
             query: SQL query to execute
             params: Query parameters
             commit: Whether to commit after execution
+            metric_name: Optional metric name for timing (default: auto-detect)
 
         Returns:
             Cursor object
@@ -171,12 +188,35 @@ class Database:
             raise DatabaseOperationError("Database not connected")
 
         last_error = None
+        start_time = time.perf_counter()
+
+        # Auto-detect metric name from query if not provided
+        if metric_name is None:
+            query_upper = query.strip().upper()
+            if query_upper.startswith("INSERT"):
+                metric_name = "db_insert"
+            elif query_upper.startswith("UPDATE"):
+                metric_name = "db_update"
+            elif query_upper.startswith("DELETE"):
+                metric_name = "db_delete"
+            else:
+                metric_name = "db_query"
 
         for attempt in range(MAX_RETRIES):
             try:
                 cursor = await self.connection.execute(query, params)
                 if commit:
                     await self.connection.commit()
+
+                # Record successful timing
+                duration_ms = (time.perf_counter() - start_time) * 1000
+                metrics_tuple = _get_metrics()
+                if metrics_tuple[0]:
+                    metrics_tuple[0].record_timing(metric_name, duration_ms, {
+                        "attempt": attempt + 1,
+                        "commit": commit
+                    })
+
                 return cursor
 
             except aiosqlite.OperationalError as e:
@@ -198,11 +238,18 @@ class Database:
 
                 if attempt == MAX_RETRIES - 1:
                     logger.error(f"Database operation failed after {MAX_RETRIES} attempts: {e}")
+                    # Record error metric
+                    metrics_tuple = _get_metrics()
+                    if metrics_tuple[0]:
+                        metrics_tuple[0].record_error(f"{metric_name}_error")
                     raise DatabaseOperationError(f"Database operation failed: {e}") from e
 
             except aiosqlite.IntegrityError as e:
                 # Constraint violation - don't retry
                 logger.error(f"Database integrity error: {e}")
+                metrics_tuple = _get_metrics()
+                if metrics_tuple[0]:
+                    metrics_tuple[0].record_error("db_integrity_error")
                 try:
                     await self.connection.rollback()
                 except:
@@ -211,12 +258,19 @@ class Database:
 
             except Exception as e:
                 logger.error(f"Unexpected database error: {type(e).__name__}: {e}")
+                metrics_tuple = _get_metrics()
+                if metrics_tuple[0]:
+                    metrics_tuple[0].record_error(f"{metric_name}_error")
                 try:
                     await self.connection.rollback()
                 except:
                     pass
                 raise DatabaseOperationError(f"Database operation failed: {e}") from e
 
+        # Record final error metric
+        metrics_tuple = _get_metrics()
+        if metrics_tuple[0]:
+            metrics_tuple[0].record_error(f"{metric_name}_error")
         raise DatabaseOperationError(f"Database operation failed after {MAX_RETRIES} attempts: {last_error}")
 
     async def _create_tables(self) -> None:
@@ -588,29 +642,36 @@ class Database:
                 'delivered': int,
                 'cancelled': int
             }
+
+        Raises:
+            DatabaseOperationError: Jika query gagal
         """
-        if not self.connection:
-            raise RuntimeError("Database not connected")
+        try:
+            cursor = await self._execute_with_retry("""
+                SELECT
+                    COUNT(*) as total,
+                    SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) as pending,
+                    SUM(CASE WHEN status = 'paid' THEN 1 ELSE 0 END) as paid,
+                    SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) as delivered,
+                    SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) as cancelled
+                FROM orders
+            """)
 
-        cursor = await self.connection.execute("""
-            SELECT
-                COUNT(*) as total,
-                SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) as pending,
-                SUM(CASE WHEN status = 'paid' THEN 1 ELSE 0 END) as paid,
-                SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) as delivered,
-                SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) as cancelled
-            FROM orders
-        """)
+            row = await cursor.fetchone()
 
-        row = await cursor.fetchone()
+            return {
+                'total': row['total'] or 0,
+                'pending': row['pending'] or 0,
+                'paid': row['paid'] or 0,
+                'delivered': row['delivered'] or 0,
+                'cancelled': row['cancelled'] or 0
+            }
 
-        return {
-            'total': row['total'] or 0,
-            'pending': row['pending'] or 0,
-            'paid': row['paid'] or 0,
-            'delivered': row['delivered'] or 0,
-            'cancelled': row['cancelled'] or 0
-        }
+        except DatabaseOperationError:
+            raise
+        except Exception as e:
+            logger.error(f"Failed to get order stats: {type(e).__name__}: {e}")
+            raise DatabaseOperationError(f"Failed to get order stats: {e}") from e
 
     async def get_recent_orders(self, limit: int = 10) -> List[Dict]:
         """
@@ -621,17 +682,28 @@ class Database:
 
         Returns:
             List of order dictionaries
+
+        Raises:
+            DatabaseOperationError: Jika query gagal
         """
-        if not self.connection:
-            raise RuntimeError("Database not connected")
+        # Validate limit to prevent abuse
+        if limit < 1 or limit > 1000:
+            limit = 10
 
-        cursor = await self.connection.execute(
-            "SELECT * FROM orders ORDER BY created_at DESC LIMIT ?",
-            (limit,)
-        )
+        try:
+            cursor = await self._execute_with_retry(
+                "SELECT * FROM orders ORDER BY created_at DESC LIMIT ?",
+                (limit,)
+            )
 
-        rows = await cursor.fetchall()
-        return [self._row_to_dict(row) for row in rows]
+            rows = await cursor.fetchall()
+            return [self._row_to_dict(row) for row in rows]
+
+        except DatabaseOperationError:
+            raise
+        except Exception as e:
+            logger.error(f"Failed to get recent orders: {type(e).__name__}: {e}")
+            raise DatabaseOperationError(f"Failed to get recent orders: {e}") from e
 
     async def search_orders(
         self,
@@ -651,38 +723,173 @@ class Database:
 
         Returns:
             List of matching orders
+
+        Raises:
+            DatabaseOperationError: Jika query gagal
         """
-        if not self.connection:
-            raise RuntimeError("Database not connected")
+        # Validate limit
+        if limit < 1 or limit > 1000:
+            limit = 50
 
-        conditions = []
-        params = []
+        try:
+            conditions = []
+            params = []
 
-        if keyword:
-            conditions.append("""
-                (product_name LIKE ? OR customer_name LIKE ? OR order_id LIKE ?)
-            """)
-            search_term = f"%{keyword}%"
-            params.extend([search_term, search_term, search_term])
+            if keyword:
+                conditions.append("""
+                    (product_name LIKE ? OR customer_name LIKE ? OR order_id LIKE ?)
+                """)
+                search_term = f"%{keyword}%"
+                params.extend([search_term, search_term, search_term])
 
-        if status:
-            conditions.append("status = ?")
-            params.append(status)
+            if status:
+                conditions.append("status = ?")
+                params.append(status)
 
-        if customer_phone:
-            conditions.append("customer_phone = ?")
-            params.append(customer_phone)
+            if customer_phone:
+                conditions.append("customer_phone = ?")
+                params.append(customer_phone)
 
-        query = "SELECT * FROM orders"
-        if conditions:
-            query += " WHERE " + " AND ".join(conditions)
-        query += " ORDER BY created_at DESC LIMIT ?"
-        params.append(limit)
+            query = "SELECT * FROM orders"
+            if conditions:
+                query += " WHERE " + " AND ".join(conditions)
+            query += " ORDER BY created_at DESC LIMIT ?"
+            params.append(limit)
 
-        cursor = await self.connection.execute(query, params)
-        rows = await cursor.fetchall()
+            cursor = await self._execute_with_retry(query, tuple(params))
+            rows = await cursor.fetchall()
 
-        return [self._row_to_dict(row) for row in rows]
+            return [self._row_to_dict(row) for row in rows]
+
+        except DatabaseOperationError:
+            raise
+        except Exception as e:
+            logger.error(f"Failed to search orders: {type(e).__name__}: {e}")
+            raise DatabaseOperationError(f"Failed to search orders: {e}") from e
+
+    async def bulk_update_status(
+        self,
+        order_ids: List[str],
+        status: str,
+        timestamp_field: Optional[str] = None
+    ) -> int:
+        """
+        Bulk update status untuk multiple orders dalam satu transaction
+
+        Args:
+            order_ids: List of order IDs
+            status: New status (pending, paid, delivered, cancelled)
+            timestamp_field: Optional timestamp field to update
+
+        Returns:
+            Number of successfully updated orders
+
+        Raises:
+            DatabaseOperationError: Jika bulk update gagal
+        """
+        if not order_ids:
+            return 0
+
+        # Validate timestamp_field
+        valid_timestamp_fields = ['confirmed_at', 'delivered_at', None]
+        if timestamp_field not in valid_timestamp_fields:
+            raise ValueError(f"Invalid timestamp_field: {timestamp_field}")
+
+        if not await self._ensure_connected():
+            raise DatabaseOperationError("Database not connected")
+
+        start_time = time.perf_counter()
+        updated_count = 0
+
+        try:
+            # Use executemany for batch performance
+            timestamp_value = datetime.now().isoformat() if timestamp_field else None
+
+            for order_id in order_ids:
+                try:
+                    if timestamp_field:
+                        cursor = await self.connection.execute(
+                            f"UPDATE orders SET status = ?, {timestamp_field} = ? WHERE order_id = ?",
+                            (status, timestamp_value, order_id)
+                        )
+                    else:
+                        cursor = await self.connection.execute(
+                            "UPDATE orders SET status = ? WHERE order_id = ?",
+                            (status, order_id)
+                        )
+                    if cursor.rowcount > 0:
+                        updated_count += 1
+                except Exception as e:
+                    logger.warning(f"Failed to update order {order_id}: {e}")
+
+            await self.connection.commit()
+
+            # Record metrics
+            duration_ms = (time.perf_counter() - start_time) * 1000
+            metrics_tuple = _get_metrics()
+            if metrics_tuple[0]:
+                metrics_tuple[0].record_timing("db_bulk_update", duration_ms, {
+                    "count": len(order_ids),
+                    "updated": updated_count
+                })
+
+            logger.info(f"Bulk update completed: {updated_count}/{len(order_ids)} orders updated to '{status}'")
+            return updated_count
+
+        except Exception as e:
+            try:
+                await self.connection.rollback()
+            except:
+                pass
+            logger.error(f"Bulk update failed: {type(e).__name__}: {e}")
+            raise DatabaseOperationError(f"Bulk update failed: {e}") from e
+
+    async def get_database_stats(self) -> Dict[str, any]:
+        """
+        Get database performance statistics
+
+        Returns:
+            Dictionary with database stats:
+            {
+                'file_size_kb': float,
+                'order_count': int,
+                'index_count': int,
+                'wal_size_kb': float,
+            }
+        """
+        stats = {
+            'file_size_kb': 0.0,
+            'order_count': 0,
+            'index_count': 0,
+            'wal_size_kb': 0.0
+        }
+
+        try:
+            # File sizes
+            if self.db_path.exists():
+                stats['file_size_kb'] = self.db_path.stat().st_size / 1024
+
+            wal_path = Path(str(self.db_path) + "-wal")
+            if wal_path.exists():
+                stats['wal_size_kb'] = wal_path.stat().st_size / 1024
+
+            if await self._ensure_connected():
+                # Order count
+                cursor = await self.connection.execute("SELECT COUNT(*) FROM orders")
+                row = await cursor.fetchone()
+                stats['order_count'] = row[0] if row else 0
+
+                # Index count
+                cursor = await self.connection.execute(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='index'"
+                )
+                row = await cursor.fetchone()
+                stats['index_count'] = row[0] if row else 0
+
+        except Exception as e:
+            logger.warning(f"Failed to get database stats: {e}")
+
+        return stats
 
 
 # Singleton instance
