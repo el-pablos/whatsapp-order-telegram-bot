@@ -1,6 +1,6 @@
 """
 Message Handler - Routes and handles incoming WhatsApp messages
-Enhanced with comprehensive logging for monitoring and debugging
+Enhanced with comprehensive error handling, input validation, and graceful degradation
 """
 import logging
 import re
@@ -13,9 +13,25 @@ from order_manager import order_manager
 from message_formatter import WhatsAppFormatter
 from product_parser import ProductParser
 from models import Product
-from database import db
+from database import db, DatabaseError, DatabaseOperationError
 
 logger = logging.getLogger(__name__)
+
+# Constants for input validation
+MAX_MESSAGE_LENGTH = 1000
+MAX_QUANTITY = 100
+MIN_QUERY_LENGTH = 2
+MAX_QUERY_LENGTH = 100
+
+# User-friendly error messages (don't expose internal details)
+ERROR_MESSAGES = {
+    'generic': "Maaf, terjadi error. Coba lagi ya! 🙏",
+    'invalid_input': "Maaf, input tidak valid. Coba ketik *bantuan* untuk panduan.",
+    'database_error': "Maaf, ada gangguan sistem. Coba lagi dalam beberapa saat.",
+    'network_error': "Maaf, ada gangguan koneksi. Coba lagi ya!",
+    'product_unavailable': "Maaf, produk tidak tersedia saat ini.",
+    'rate_limited': "Mohon tunggu sebentar sebelum mengirim pesan lagi.",
+}
 
 
 def mask_phone(phone: str) -> str:
@@ -78,6 +94,7 @@ class MessageHandler:
     async def handle_message(self, sender_jid: str, message_text: str):
         """
         Main message handler - routes messages to appropriate functions
+        With input validation and graceful error handling
 
         Args:
             sender_jid: Sender WhatsApp JID (e.g., 628221081993@s.whatsapp.net)
@@ -87,6 +104,17 @@ class MessageHandler:
         masked_sender = mask_phone(sender_jid)
 
         try:
+            # Input validation
+            if not message_text or not isinstance(message_text, str):
+                logger.warning(f"Invalid message from {masked_sender}: empty or not string")
+                await self._send_message(sender_jid, ERROR_MESSAGES['invalid_input'])
+                return
+
+            # Truncate overly long messages
+            if len(message_text) > MAX_MESSAGE_LENGTH:
+                logger.warning(f"Message truncated from {masked_sender}: {len(message_text)} chars")
+                message_text = message_text[:MAX_MESSAGE_LENGTH]
+
             # Log incoming message (mask phone for privacy, truncate long messages)
             msg_preview = message_text[:50] + "..." if len(message_text) > 50 else message_text
             logger.info(f"RECV | From: {masked_sender} | Message: {msg_preview}")
@@ -138,14 +166,25 @@ class MessageHandler:
             elapsed = (time.time() - start_time) * 1000
             logger.info(f"DONE | {command_type} | From: {masked_sender} | Time: {elapsed:.2f}ms")
 
+        except (DatabaseError, DatabaseOperationError) as e:
+            # Database-specific errors - use user-friendly message
+            elapsed = (time.time() - start_time) * 1000
+            logger.error(
+                f"DATABASE ERROR | From: {masked_sender} | Time: {elapsed:.2f}ms | "
+                f"Error: {type(e).__name__}",
+                exc_info=True
+            )
+            await self._send_error(sender_jid, ERROR_MESSAGES['database_error'])
+
         except Exception as e:
+            # Generic error handling - don't expose internal details
             elapsed = (time.time() - start_time) * 1000
             logger.error(
                 f"ERROR | From: {masked_sender} | Time: {elapsed:.2f}ms | "
                 f"Error: {type(e).__name__}: {e}",
                 exc_info=True
             )
-            await self._send_error(sender_jid, "Maaf, terjadi error. Coba lagi ya!")
+            await self._send_error(sender_jid, ERROR_MESSAGES['generic'])
 
     def _detect_command_type(self, text: str) -> str:
         """
@@ -193,19 +232,35 @@ class MessageHandler:
         await self._send_message(sender_jid, message)
     
     async def _handle_catalog(self, sender_jid: str):
-        """Handle catalog request"""
+        """Handle catalog request with graceful degradation"""
         logger.debug(f"Fetching catalog for {mask_phone(sender_jid)}")
 
         # Send loading message
         await self._send_message(sender_jid, WhatsAppFormatter.format_loading())
 
-        # Fetch products
-        products = await telegram_client.get_products(force_refresh=False)
-        logger.debug(f"Catalog fetched: {len(products)} products")
+        try:
+            # Fetch products with graceful degradation
+            products = await telegram_client.get_products(force_refresh=False)
+            logger.debug(f"Catalog fetched: {len(products)} products")
 
-        # Format and send catalog
-        catalog_text = WhatsAppFormatter.format_catalog(products)
-        await self._send_message(sender_jid, catalog_text)
+            if not products:
+                # Graceful degradation - products unavailable
+                await self._send_message(
+                    sender_jid,
+                    "📦 *Katalog sedang di-update*\n\nCoba lagi dalam beberapa menit ya! 🙏"
+                )
+                return
+
+            # Format and send catalog
+            catalog_text = WhatsAppFormatter.format_catalog(products)
+            await self._send_message(sender_jid, catalog_text)
+
+        except Exception as e:
+            logger.error(f"Error fetching catalog: {type(e).__name__}: {e}")
+            await self._send_message(
+                sender_jid,
+                ERROR_MESSAGES['product_unavailable']
+            )
     
     async def _handle_help(self, sender_jid: str):
         """Handle help request"""
