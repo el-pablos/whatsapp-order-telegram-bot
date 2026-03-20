@@ -292,42 +292,65 @@ class MessageHandler:
     
     async def _handle_product_query(self, sender_jid: str, query: str):
         """
-        Handle product search/query
+        Handle product search/query with input validation
         Tries to find matching product and show details
         """
-        # Get products
-        products = await telegram_client.get_products()
-        
-        # Search for matching product
-        query_lower = query.strip().lower()
-        matches = [p for p in products if query_lower in p.name.lower()]
-        
-        if not matches:
-            # No match - suggest catalog
-            message = (
-                f"❓ *Produk '{query}' tidak ditemukan*\n\n"
-                "Ketik *katalog* untuk lihat semua produk yang tersedia 📋"
+        # Input validation
+        query = query.strip()
+        if len(query) < MIN_QUERY_LENGTH:
+            await self._send_message(
+                sender_jid,
+                "❓ Ketik minimal 2 karakter untuk mencari produk\n\nAtau ketik *katalog* untuk lihat semua produk 📋"
             )
-            await self._send_message(sender_jid, message)
             return
-        
-        if len(matches) == 1:
-            # Single match - show detail
-            product = matches[0]
-            detail = WhatsAppFormatter.format_product_detail(product)
-            await self._send_message(sender_jid, detail)
-            
-            # Offer to order
-            if product.available:
-                await self._offer_order(sender_jid, product)
-        else:
-            # Multiple matches - list them
-            message = f"🔍 *Ditemukan {len(matches)} produk:*\n\n"
-            for i, p in enumerate(matches[:10], 1):
-                status = "✅" if p.available else "❌"
-                message += f"{i}. {status} {p.name} - {p.variant}\n"
-            message += "\n💡 Ketik nama produk untuk detail lengkap"
-            await self._send_message(sender_jid, message)
+
+        if len(query) > MAX_QUERY_LENGTH:
+            query = query[:MAX_QUERY_LENGTH]
+
+        try:
+            # Get products with graceful degradation
+            products = await telegram_client.get_products()
+
+            if not products:
+                await self._send_message(sender_jid, ERROR_MESSAGES['product_unavailable'])
+                return
+
+            # Search for matching product
+            query_lower = query.lower()
+            matches = [p for p in products if query_lower in p.name.lower()]
+
+            if not matches:
+                # No match - suggest catalog
+                message = (
+                    f"❓ *Produk '{query}' tidak ditemukan*\n\n"
+                    "Ketik *katalog* untuk lihat semua produk yang tersedia 📋"
+                )
+                await self._send_message(sender_jid, message)
+                return
+
+            if len(matches) == 1:
+                # Single match - show detail
+                product = matches[0]
+                detail = WhatsAppFormatter.format_product_detail(product)
+                await self._send_message(sender_jid, detail)
+
+                # Offer to order
+                if product.available:
+                    await self._offer_order(sender_jid, product)
+            else:
+                # Multiple matches - list them (limit to 10)
+                message = f"🔍 *Ditemukan {len(matches)} produk:*\n\n"
+                for i, p in enumerate(matches[:10], 1):
+                    status = "✅" if p.available else "❌"
+                    message += f"{i}. {status} {p.name} - {p.variant}\n"
+                if len(matches) > 10:
+                    message += f"\n_...dan {len(matches) - 10} produk lainnya_\n"
+                message += "\n💡 Ketik nama produk untuk detail lengkap"
+                await self._send_message(sender_jid, message)
+
+        except Exception as e:
+            logger.error(f"Error in product query: {type(e).__name__}: {e}")
+            await self._send_message(sender_jid, ERROR_MESSAGES['product_unavailable'])
     
     async def _offer_order(self, sender_jid: str, product: Product):
         """Offer to create order for product"""
@@ -342,7 +365,7 @@ class MessageHandler:
     
     async def _handle_order_command(self, sender_jid: str, command: str):
         """
-        Handle order command
+        Handle order command with input validation
         Format: order <product_name> [quantity]
         """
         # Parse command
@@ -350,57 +373,84 @@ class MessageHandler:
         if len(parts) < 2:
             await self._send_message(sender_jid, "Format: *order <nama produk> [jumlah]*")
             return
-        
+
         # Extract product name and quantity
         product_name = " ".join(parts[1:-1]) if len(parts) > 2 and parts[-1].isdigit() else " ".join(parts[1:])
-        quantity = int(parts[-1]) if len(parts) > 2 and parts[-1].isdigit() else 1
-        
-        # Find product
-        product = await telegram_client.get_product_detail(product_name)
-        
-        if not product:
-            message = f"❌ Produk '{product_name}' tidak ditemukan\n\nKetik *katalog* untuk lihat produk"
-            await self._send_message(sender_jid, message)
-            return
-        
-        if not product.available:
-            message = f"❌ Maaf, *{product.name}* stok habis\n\nCoba produk lain ya! 🙏"
-            await self._send_message(sender_jid, message)
-            return
-        
-        if quantity > product.stock:
-            message = (
-                f"❌ *Stok tidak cukup*\n\n"
-                f"Tersedia: {product.stock}\n"
-                f"Diminta: {quantity}\n\n"
-                f"Silakan kurangi jumlah order 🙏"
+
+        # Validate quantity
+        try:
+            if len(parts) > 2 and parts[-1].isdigit():
+                quantity = int(parts[-1])
+                if quantity < 1:
+                    quantity = 1
+                elif quantity > MAX_QUANTITY:
+                    await self._send_message(
+                        sender_jid,
+                        f"❌ Maksimum order adalah {MAX_QUANTITY} unit per transaksi"
+                    )
+                    return
+            else:
+                quantity = 1
+        except ValueError:
+            quantity = 1
+
+        try:
+            # Find product with graceful degradation
+            product = await telegram_client.get_product_detail(product_name)
+
+            if not product:
+                message = f"❌ Produk '{product_name}' tidak ditemukan\n\nKetik *katalog* untuk lihat produk"
+                await self._send_message(sender_jid, message)
+                return
+
+            if not product.available:
+                message = f"❌ Maaf, *{product.name}* stok habis\n\nCoba produk lain ya! 🙏"
+                await self._send_message(sender_jid, message)
+                return
+
+            if quantity > product.stock:
+                message = (
+                    f"❌ *Stok tidak cukup*\n\n"
+                    f"Tersedia: {product.stock}\n"
+                    f"Diminta: {quantity}\n\n"
+                    f"Silakan kurangi jumlah order 🙏"
+                )
+                await self._send_message(sender_jid, message)
+                return
+
+            # Create order
+            order = order_manager.create_order(sender_jid, product, quantity)
+
+            # Format order confirmation
+            confirmation = WhatsAppFormatter.format_order_confirmation(
+                order_id=order.order_id,
+                product_name=product.name,
+                variant=product.variant,
+                quantity=quantity,
+                unit_price=product.price,
+                total=order.total,
+                qris_url="/qris.jpg"
             )
-            await self._send_message(sender_jid, message)
-            return
-        
-        # Create order
-        order = order_manager.create_order(sender_jid, product, quantity)
-        
-        # Format order confirmation
-        confirmation = WhatsAppFormatter.format_order_confirmation(
-            order_id=order.order_id,
-            product_name=product.name,
-            variant=product.variant,
-            quantity=quantity,
-            unit_price=product.price,
-            total=order.total,
-            qris_url="/qris.jpg"
-        )
-        
-        # Send confirmation
-        await self._send_message(sender_jid, confirmation)
-        
-        # Send QRIS image
-        if config.QRIS_PATH.exists():
-            await self._send_image(sender_jid, config.QRIS_PATH, "QRIS TAM STORE")
-        
-        # Notify owner
-        await self._notify_owner_new_order(order)
+
+            # Send confirmation
+            await self._send_message(sender_jid, confirmation)
+
+            # Send QRIS image
+            if config.QRIS_PATH.exists():
+                await self._send_image(sender_jid, config.QRIS_PATH, "QRIS TAM STORE")
+            else:
+                logger.warning("QRIS image not found at configured path")
+
+            # Notify owner (non-blocking - don't fail order if notification fails)
+            try:
+                await self._notify_owner_new_order(order)
+            except Exception as e:
+                logger.error(f"Failed to notify owner for order {order.order_id}: {e}")
+                # Don't raise - order was successful
+
+        except Exception as e:
+            logger.error(f"Error creating order: {type(e).__name__}: {e}")
+            await self._send_error(sender_jid, "Maaf, gagal membuat order. Coba lagi ya!")
     
     async def _notify_owner_new_order(self, order):
         """Send order notification to owner"""
@@ -453,6 +503,7 @@ class MessageHandler:
         """
         # Check if sender is owner
         if not self.is_owner(sender_jid):
+            logger.warning(f"Non-owner attempted /done command: {mask_phone(sender_jid)}")
             await self._send_message(sender_jid, "❌ Command ini hanya untuk admin/owner")
             return
 
@@ -463,6 +514,11 @@ class MessageHandler:
             return
 
         order_id = parts[1].upper()
+
+        # Validate order_id format
+        if not order_id.startswith("TAM-") or len(order_id) != 12:
+            await self._send_message(sender_jid, "❌ Format Order ID tidak valid\n\nContoh: TAM-ABC12345")
+            return
 
         try:
             # Get order from database
@@ -483,7 +539,7 @@ class MessageHandler:
             success = await db.confirm_payment(order_id)
 
             if not success:
-                await self._send_error(sender_jid, "Gagal mengupdate status order di database")
+                await self._send_error(sender_jid, ERROR_MESSAGES['database_error'])
                 return
 
             # Send confirmation to owner
@@ -495,30 +551,37 @@ class MessageHandler:
             )
             await self._send_message(sender_jid, owner_msg)
 
-            # Send notification to customer
-            customer_jid = order['customer_phone']
-            if not customer_jid.endswith("@s.whatsapp.net"):
-                customer_jid = f"{customer_jid}@s.whatsapp.net"
+            # Send notification to customer (non-blocking)
+            try:
+                customer_jid = order['customer_phone']
+                if not customer_jid.endswith("@s.whatsapp.net"):
+                    customer_jid = f"{customer_jid}@s.whatsapp.net"
 
-            customer_msg = WhatsAppFormatter.format_payment_confirmed(
-                order_id=order['order_id'],
-                product_name=order['product_name'],
-                variant=order['variant'],
-                quantity=order['quantity'],
-                total=order['total']
-            )
+                customer_msg = WhatsAppFormatter.format_payment_confirmed(
+                    order_id=order['order_id'],
+                    product_name=order['product_name'],
+                    variant=order['variant'],
+                    quantity=order['quantity'],
+                    total=order['total']
+                )
 
-            await self._send_message(customer_jid, customer_msg)
+                await self._send_message(customer_jid, customer_msg)
+            except Exception as e:
+                logger.error(f"Failed to notify customer for {order_id}: {e}")
+                # Don't fail - owner confirmation was successful
 
             logger.info(f"Payment confirmed for order {order_id} by owner")
 
+        except (DatabaseError, DatabaseOperationError) as e:
+            logger.error(f"Database error in _handle_done: {e}")
+            await self._send_error(sender_jid, ERROR_MESSAGES['database_error'])
         except Exception as e:
-            logger.error(f"Error in _handle_done: {e}")
-            await self._send_error(sender_jid, "Terjadi error saat konfirmasi pembayaran")
+            logger.error(f"Error in _handle_done: {type(e).__name__}: {e}")
+            await self._send_error(sender_jid, ERROR_MESSAGES['generic'])
 
     async def _handle_status(self, sender_jid: str, command: str):
         """
-        Handle /status command - Check order status
+        Handle /status command - Check order status with validation
         Format: /status <order_id>
 
         Args:
@@ -532,6 +595,11 @@ class MessageHandler:
             return
 
         order_id = parts[1].upper()
+
+        # Validate order_id format
+        if not order_id.startswith("TAM-") or len(order_id) != 12:
+            await self._send_message(sender_jid, "❌ Format Order ID tidak valid\n\nContoh: TAM-ABC12345")
+            return
 
         try:
             # Get order from database
@@ -550,6 +618,7 @@ class MessageHandler:
             is_owner_check = self.is_owner(sender_jid)
 
             if not is_customer and not is_owner_check:
+                logger.warning(f"Unauthorized status check: {mask_phone(sender_jid)} for {order_id}")
                 await self._send_message(sender_jid, "❌ Kamu tidak bisa melihat order ini")
                 return
 
@@ -565,11 +634,14 @@ class MessageHandler:
 
             await self._send_message(sender_jid, status_msg)
 
-            logger.info(f"Order status checked: {order_id} by {sender_jid}")
+            logger.info(f"Order status checked: {order_id} by {mask_phone(sender_jid)}")
 
+        except (DatabaseError, DatabaseOperationError) as e:
+            logger.error(f"Database error in _handle_status: {e}")
+            await self._send_error(sender_jid, ERROR_MESSAGES['database_error'])
         except Exception as e:
-            logger.error(f"Error in _handle_status: {e}")
-            await self._send_error(sender_jid, "Terjadi error saat mengecek status order")
+            logger.error(f"Error in _handle_status: {type(e).__name__}: {e}")
+            await self._send_error(sender_jid, ERROR_MESSAGES['generic'])
 
     async def _handle_my_orders(self, sender_jid: str):
         """
@@ -589,11 +661,14 @@ class MessageHandler:
             orders_msg = WhatsAppFormatter.format_order_list(orders)
             await self._send_message(sender_jid, orders_msg)
 
-            logger.info(f"Orders list requested by {sender_jid}, found {len(orders)} orders")
+            logger.info(f"Orders list requested by {mask_phone(sender_jid)}, found {len(orders)} orders")
 
+        except (DatabaseError, DatabaseOperationError) as e:
+            logger.error(f"Database error in _handle_my_orders: {e}")
+            await self._send_error(sender_jid, ERROR_MESSAGES['database_error'])
         except Exception as e:
-            logger.error(f"Error in _handle_my_orders: {e}")
-            await self._send_error(sender_jid, "Terjadi error saat mengambil daftar order")
+            logger.error(f"Error in _handle_my_orders: {type(e).__name__}: {e}")
+            await self._send_error(sender_jid, ERROR_MESSAGES['generic'])
 
     async def _handle_pending_orders(self, sender_jid: str):
         """
@@ -604,6 +679,7 @@ class MessageHandler:
         """
         # Check if sender is owner
         if not self.is_owner(sender_jid):
+            logger.warning(f"Non-owner attempted /pending command: {mask_phone(sender_jid)}")
             await self._send_message(sender_jid, "❌ Command ini hanya untuk admin/owner")
             return
 
@@ -617,9 +693,12 @@ class MessageHandler:
 
             logger.info(f"Pending orders requested by owner, found {len(pending_orders)} orders")
 
+        except (DatabaseError, DatabaseOperationError) as e:
+            logger.error(f"Database error in _handle_pending_orders: {e}")
+            await self._send_error(sender_jid, ERROR_MESSAGES['database_error'])
         except Exception as e:
-            logger.error(f"Error in _handle_pending_orders: {e}")
-            await self._send_error(sender_jid, "Terjadi error saat mengambil daftar pending orders")
+            logger.error(f"Error in _handle_pending_orders: {type(e).__name__}: {e}")
+            await self._send_error(sender_jid, ERROR_MESSAGES['generic'])
 
 
 # Singleton instance
