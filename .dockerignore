@@ -1,0 +1,59 @@
+# Docker-specific ignores for TAM STORE BOT
+
+# Environment files (never commit secrets!)
+.env
+.env.local
+.env.*.local
+
+# Session data (WhatsApp auth state)
+sessions/
+*.session
+
+# Database files
+data/*.db
+data/*.sqlite
+*.db
+
+# Logs
+logs/
+*.log
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+coverage.xml
+
+# Node.js
+node_modules/
+npm-debug.log*
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Git
+.git/
+.github/
+
+# Test files (optional - remove if you want tests in container)
+# test_*.py
+# *_test.py
+
+# Development files
+jangan-di-commit/
+debug_*.py
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Build artifacts
+dist/
+build/
+*.egg-info/

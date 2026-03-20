@@ -1,0 +1,90 @@
+# TAM STORE BOT - Docker Compose Configuration
+# WhatsApp Order Telegram Bot with all services
+
+version: '3.8'
+
+services:
+  # Main Bot Application (Python + Node.js)
+  tam-store-bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: tam-store-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - PYTHONUNBUFFERED=1
+      - NODE_ENV=production
+      - WA_BRIDGE_HOST=0.0.0.0
+      - WA_BRIDGE_PORT=3001
+      - WEBHOOK_HOST=0.0.0.0
+      - WEBHOOK_PORT=8000
+    ports:
+      - "${WA_BRIDGE_PORT:-3001}:3001"
+      - "${WEBHOOK_PORT:-8000}:8000"
+    volumes:
+      # Persistent sessions (WhatsApp login state)
+      - ./sessions:/app/sessions
+      # Persistent data (SQLite database, products)
+      - ./data:/app/data
+      # Logs
+      - ./logs:/app/logs
+      # QR Code image (optional)
+      - ./qris.jpg:/app/qris.jpg:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    networks:
+      - tam-network
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Optional: Redis for caching (future enhancement)
+  # redis:
+  #   image: redis:7-alpine
+  #   container_name: tam-redis
+  #   restart: unless-stopped
+  #   ports:
+  #     - "6379:6379"
+  #   volumes:
+  #     - redis-data:/data
+  #   networks:
+  #     - tam-network
+  #   healthcheck:
+  #     test: ["CMD", "redis-cli", "ping"]
+  #     interval: 10s
+  #     timeout: 5s
+  #     retries: 3
+
+  # Optional: Nginx reverse proxy (for production)
+  # nginx:
+  #   image: nginx:alpine
+  #   container_name: tam-nginx
+  #   restart: unless-stopped
+  #   ports:
+  #     - "80:80"
+  #     - "443:443"
+  #   volumes:
+  #     - ./nginx.conf:/etc/nginx/nginx.conf:ro
+  #     - ./certs:/etc/nginx/certs:ro
+  #   depends_on:
+  #     - tam-store-bot
+  #   networks:
+  #     - tam-network
+
+networks:
+  tam-network:
+    driver: bridge
+    name: tam-store-network
+
+volumes:
+  # Named volumes for optional services
+  redis-data:
+    name: tam-redis-data
