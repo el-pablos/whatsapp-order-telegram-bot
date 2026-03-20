@@ -143,9 +143,31 @@ class TamStoreBot:
             return False
 
     async def _setup_handlers(self):
-        """Setup message handlers"""
+        """Setup message handlers and webhook server"""
         logger.info("Setting up message handlers...")
         message_handler.set_wa_client(wa_client)
+
+        # Start webhook server to receive messages from wa_client.js
+        logger.info("Starting webhook server...")
+        self.webhook_server = create_webhook_server(
+            host=config.WEBHOOK_HOST,
+            port=config.WEBHOOK_PORT,
+            auto_start=True
+        )
+
+        # Register message handler with webhook server
+        async def webhook_message_handler(webhook_msg):
+            """Handle incoming webhook messages from Node.js wa_client"""
+            try:
+                await message_handler.handle_message(
+                    sender_jid=webhook_msg.sender,
+                    message_text=webhook_msg.message
+                )
+            except Exception as e:
+                logger.error(f"Error handling webhook message: {e}")
+
+        self.webhook_server.add_message_handler(webhook_message_handler)
+        logger.info(f"Webhook server started on http://{config.WEBHOOK_HOST}:{config.WEBHOOK_PORT}")
         logger.info("Message handlers configured")
 
     async def start(self) -> None:
@@ -220,6 +242,14 @@ class TamStoreBot:
                 await self._listen_task
             except asyncio.CancelledError:
                 pass
+
+        # Step 0: Stop webhook server
+        try:
+            if self.webhook_server:
+                logger.info("Stopping webhook server...")
+                self.webhook_server.stop()
+        except Exception as e:
+            logger.error(f"Error stopping webhook server: {e}")
 
         # Step 1: Stop WhatsApp
         try:

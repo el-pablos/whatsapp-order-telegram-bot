@@ -313,6 +313,185 @@ class MessageHandler:
         formatted = WhatsAppFormatter.format_error(error_msg)
         await self._send_message(to_jid, formatted)
 
+    async def _handle_done(self, sender_jid: str, command: str):
+        """
+        Handle /done command - Owner confirms payment for order
+        Format: /done <order_id>
+
+        Args:
+            sender_jid: Sender WhatsApp JID
+            command: Full command text
+        """
+        # Check if sender is owner
+        if not self.is_owner(sender_jid):
+            await self._send_message(sender_jid, "❌ Command ini hanya untuk admin/owner")
+            return
+
+        # Parse order_id from command
+        parts = command.strip().split()
+        if len(parts) < 2:
+            await self._send_message(sender_jid, "Format: */done <order_id>*\nContoh: /done TAM-ABC12345")
+            return
+
+        order_id = parts[1].upper()
+
+        try:
+            # Get order from database
+            order = await db.get_order(order_id)
+
+            if not order:
+                await self._send_message(sender_jid, f"❌ Order ID `{order_id}` tidak ditemukan")
+                return
+
+            if order['status'] != 'pending':
+                await self._send_message(
+                    sender_jid,
+                    f"⚠️ Order `{order_id}` sudah berstatus *{order['status']}*\n\nTidak perlu dikonfirmasi lagi."
+                )
+                return
+
+            # Confirm payment in database
+            success = await db.confirm_payment(order_id)
+
+            if not success:
+                await self._send_error(sender_jid, "Gagal mengupdate status order di database")
+                return
+
+            # Send confirmation to owner
+            owner_msg = (
+                f"✅ *KONFIRMASI BERHASIL*\n\n"
+                f"Order ID: `{order_id}`\n"
+                f"Status: *PAID* 💰\n\n"
+                f"Customer akan menerima notifikasi pembayaran dikonfirmasi."
+            )
+            await self._send_message(sender_jid, owner_msg)
+
+            # Send notification to customer
+            customer_jid = order['customer_phone']
+            if not customer_jid.endswith("@s.whatsapp.net"):
+                customer_jid = f"{customer_jid}@s.whatsapp.net"
+
+            customer_msg = WhatsAppFormatter.format_payment_confirmed(
+                order_id=order['order_id'],
+                product_name=order['product_name'],
+                variant=order['variant'],
+                quantity=order['quantity'],
+                total=order['total']
+            )
+
+            await self._send_message(customer_jid, customer_msg)
+
+            logger.info(f"Payment confirmed for order {order_id} by owner")
+
+        except Exception as e:
+            logger.error(f"Error in _handle_done: {e}")
+            await self._send_error(sender_jid, "Terjadi error saat konfirmasi pembayaran")
+
+    async def _handle_status(self, sender_jid: str, command: str):
+        """
+        Handle /status command - Check order status
+        Format: /status <order_id>
+
+        Args:
+            sender_jid: Sender WhatsApp JID
+            command: Full command text
+        """
+        # Parse order_id from command
+        parts = command.strip().split()
+        if len(parts) < 2:
+            await self._send_message(sender_jid, "Format: */status <order_id>*\nContoh: /status TAM-ABC12345")
+            return
+
+        order_id = parts[1].upper()
+
+        try:
+            # Get order from database
+            order = await db.get_order(order_id)
+
+            if not order:
+                await self._send_message(sender_jid, f"❌ Order ID `{order_id}` tidak ditemukan")
+                return
+
+            # Normalize customer phone for comparison
+            customer_phone = order['customer_phone'].replace("@s.whatsapp.net", "")
+            sender_phone = sender_jid.replace("@s.whatsapp.net", "")
+
+            # Check if sender is the customer or owner
+            is_customer = normalize_phone(customer_phone) == normalize_phone(sender_phone)
+            is_owner_check = self.is_owner(sender_jid)
+
+            if not is_customer and not is_owner_check:
+                await self._send_message(sender_jid, "❌ Kamu tidak bisa melihat order ini")
+                return
+
+            # Format and send order status
+            status_msg = WhatsAppFormatter.format_order_status(
+                order_id=order['order_id'],
+                status=order['status'],
+                product_name=order['product_name'],
+                variant=order['variant'],
+                total=order['total'],
+                created_at=order['created_at']
+            )
+
+            await self._send_message(sender_jid, status_msg)
+
+            logger.info(f"Order status checked: {order_id} by {sender_jid}")
+
+        except Exception as e:
+            logger.error(f"Error in _handle_status: {e}")
+            await self._send_error(sender_jid, "Terjadi error saat mengecek status order")
+
+    async def _handle_my_orders(self, sender_jid: str):
+        """
+        Handle /myorders or /orders command - Show customer's orders
+
+        Args:
+            sender_jid: Sender WhatsApp JID
+        """
+        try:
+            # Get customer phone (without suffix)
+            customer_phone = sender_jid.replace("@s.whatsapp.net", "")
+
+            # Get orders from database
+            orders = await db.get_orders_by_customer(customer_phone)
+
+            # Format and send order list
+            orders_msg = WhatsAppFormatter.format_order_list(orders)
+            await self._send_message(sender_jid, orders_msg)
+
+            logger.info(f"Orders list requested by {sender_jid}, found {len(orders)} orders")
+
+        except Exception as e:
+            logger.error(f"Error in _handle_my_orders: {e}")
+            await self._send_error(sender_jid, "Terjadi error saat mengambil daftar order")
+
+    async def _handle_pending_orders(self, sender_jid: str):
+        """
+        Handle /pending command - Show all pending orders (owner only)
+
+        Args:
+            sender_jid: Sender WhatsApp JID
+        """
+        # Check if sender is owner
+        if not self.is_owner(sender_jid):
+            await self._send_message(sender_jid, "❌ Command ini hanya untuk admin/owner")
+            return
+
+        try:
+            # Get pending orders from database
+            pending_orders = await db.get_pending_orders()
+
+            # Format and send pending orders list
+            pending_msg = WhatsAppFormatter.format_pending_orders(pending_orders)
+            await self._send_message(sender_jid, pending_msg)
+
+            logger.info(f"Pending orders requested by owner, found {len(pending_orders)} orders")
+
+        except Exception as e:
+            logger.error(f"Error in _handle_pending_orders: {e}")
+            await self._send_error(sender_jid, "Terjadi error saat mengambil daftar pending orders")
+
 
 # Singleton instance
 message_handler = MessageHandler()
