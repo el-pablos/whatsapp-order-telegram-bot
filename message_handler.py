@@ -3,7 +3,7 @@ Message Handler - Routes and handles incoming WhatsApp messages
 """
 import logging
 import re
-from typing import Optional, Tuple
+from typing import Optional, Tuple, List
 
 import config
 from telegram_client import telegram_client
@@ -15,16 +15,46 @@ from models import Product
 logger = logging.getLogger(__name__)
 
 
+def normalize_phone(phone: str) -> str:
+    """
+    Normalize phone number to standard format (digits only)
+
+    Args:
+        phone: Phone number in any format
+
+    Returns:
+        Normalized phone string (digits only, without @s.whatsapp.net)
+    """
+    # Remove @s.whatsapp.net suffix if present
+    phone = phone.replace("@s.whatsapp.net", "")
+    # Keep only digits
+    return re.sub(r'\D', '', phone)
+
+
 class MessageHandler:
     """Handles incoming WhatsApp messages and routes to appropriate actions"""
-    
+
     def __init__(self):
         self.wa_client = None  # Set by main.py
-        
+
     def set_wa_client(self, client):
         """Set WhatsApp client reference"""
         self.wa_client = client
-    
+
+    def is_owner(self, sender_phone: str) -> bool:
+        """
+        Check if sender is the store owner
+
+        Args:
+            sender_phone: Sender phone/JID
+
+        Returns:
+            True if sender is owner
+        """
+        sender_normalized = normalize_phone(sender_phone)
+        owner_normalized = normalize_phone(config.OWNER_PHONE)
+        return sender_normalized == owner_normalized
+
     async def handle_message(self, sender_jid: str, message_text: str):
         """
         Main message handler - routes messages to appropriate functions
