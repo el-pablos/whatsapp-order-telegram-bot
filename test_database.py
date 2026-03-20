@@ -23,7 +23,7 @@ from pathlib import Path
 from datetime import datetime
 from unittest.mock import patch, MagicMock
 
-from database import Database, DatabaseConnection
+from database import Database, DatabaseConnection, DatabaseOperationError, DatabaseConnectionError
 
 
 # ============================================================================
@@ -204,11 +204,17 @@ class TestOrderIdGeneration:
 
     @pytest.mark.asyncio
     async def test_order_id_format_uppercase(self, db, sample_order_data):
-        """Test order ID suffix is uppercase"""
+        """Test order ID suffix is uppercase (or all digits)
+
+        Note: UUID hex can sometimes be all digits (0-9), in which case
+        isupper() returns False. We check that there are no lowercase letters.
+        """
         order_id = await db.create_order(sample_order_data)
         suffix = order_id[4:]  # Remove 'TAM-' prefix
 
-        assert suffix.isupper(), f"Order ID suffix should be uppercase, got: {suffix}"
+        # Check that there are no lowercase letters
+        has_lowercase = any(c.islower() for c in suffix)
+        assert not has_lowercase, f"Order ID suffix should not have lowercase, got: {suffix}"
 
     @pytest.mark.asyncio
     async def test_order_id_format_alphanumeric(self, db, sample_order_data):
@@ -372,12 +378,31 @@ class TestCreateOrder:
             await db.create_order(invalid_data)
 
     @pytest.mark.asyncio
-    async def test_create_order_without_connection_raises(self, sample_order_data):
-        """Test create_order raises RuntimeError when not connected"""
+    async def test_create_order_without_connection_auto_connects(self, sample_order_data):
+        """Test create_order auto-connects when not connected (for in-memory db)
+
+        Note: Dengan _ensure_connected(), database akan auto-connect jika belum terhubung.
+        Untuk in-memory database, ini akan selalu berhasil.
+        """
         db = Database(db_path=Path(":memory:"))
 
-        with pytest.raises(RuntimeError, match="Database not connected"):
-            await db.create_order(sample_order_data)
+        # Karena _ensure_connected akan auto-connect, order akan berhasil dibuat
+        order_id = await db.create_order(sample_order_data)
+        assert order_id is not None
+        assert order_id.startswith("TAM-")
+
+        # Cleanup
+        await db.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_create_order_with_mocked_connection_failure_raises(self, sample_order_data):
+        """Test create_order raises DatabaseOperationError when connection fails"""
+        db = Database(db_path=Path(":memory:"))
+
+        # Mock _ensure_connected to return False
+        with patch.object(db, '_ensure_connected', return_value=False):
+            with pytest.raises(DatabaseOperationError, match="Database not connected"):
+                await db.create_order(sample_order_data)
 
     @pytest.mark.asyncio
     async def test_create_order_multiple_quantity(self, db, sample_order_data_multiple_qty):
@@ -453,12 +478,29 @@ class TestGetOrder:
             assert field in order, f"Missing field: {field}"
 
     @pytest.mark.asyncio
-    async def test_get_order_without_connection_raises(self):
-        """Test get_order raises RuntimeError when not connected"""
+    async def test_get_order_without_connection_auto_connects(self):
+        """Test get_order auto-connects when not connected (for in-memory db)
+
+        Note: Dengan _ensure_connected(), database akan auto-connect jika belum terhubung.
+        """
         db = Database(db_path=Path(":memory:"))
 
-        with pytest.raises(RuntimeError, match="Database not connected"):
-            await db.get_order("TAM-12345678")
+        # Karena _ensure_connected akan auto-connect, query akan berhasil
+        order = await db.get_order("TAM-12345678")
+        assert order is None  # Order tidak ditemukan, tapi tidak raise error
+
+        # Cleanup
+        await db.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_get_order_with_mocked_connection_failure_raises(self):
+        """Test get_order raises DatabaseOperationError when connection fails"""
+        db = Database(db_path=Path(":memory:"))
+
+        # Mock _ensure_connected to return False
+        with patch.object(db, '_ensure_connected', return_value=False):
+            with pytest.raises(DatabaseOperationError, match="Database not connected"):
+                await db.get_order("TAM-12345678")
 
 
 # ============================================================================
@@ -516,12 +558,29 @@ class TestConfirmPayment:
         assert result2 is True
 
     @pytest.mark.asyncio
-    async def test_confirm_payment_without_connection_raises(self):
-        """Test confirm_payment raises RuntimeError when not connected"""
+    async def test_confirm_payment_without_connection_auto_connects(self):
+        """Test confirm_payment auto-connects when not connected (for in-memory db)
+
+        Note: Dengan _ensure_connected(), database akan auto-connect jika belum terhubung.
+        """
         db = Database(db_path=Path(":memory:"))
 
-        with pytest.raises(RuntimeError, match="Database not connected"):
-            await db.confirm_payment("TAM-12345678")
+        # Karena _ensure_connected akan auto-connect, query akan berhasil tapi return False (order tidak ditemukan)
+        result = await db.confirm_payment("TAM-12345678")
+        assert result is False  # Order tidak ditemukan, tapi tidak raise error
+
+        # Cleanup
+        await db.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_confirm_payment_with_mocked_connection_failure_raises(self):
+        """Test confirm_payment raises DatabaseOperationError when connection fails"""
+        db = Database(db_path=Path(":memory:"))
+
+        # Mock _ensure_connected to return False
+        with patch.object(db, '_ensure_connected', return_value=False):
+            with pytest.raises(DatabaseOperationError, match="Database not connected"):
+                await db.confirm_payment("TAM-12345678")
 
 
 # ============================================================================
@@ -776,12 +835,29 @@ class TestGetOrderStats:
             assert isinstance(value, int), f"Stats[{key}] should be int, got {type(value)}"
 
     @pytest.mark.asyncio
-    async def test_get_order_stats_without_connection_raises(self):
-        """Test get_order_stats raises RuntimeError when not connected"""
+    async def test_get_order_stats_without_connection_auto_connects(self):
+        """Test get_order_stats auto-connects when not connected (for in-memory db)
+
+        Note: Dengan _ensure_connected(), database akan auto-connect jika belum terhubung.
+        """
         db = Database(db_path=Path(":memory:"))
 
-        with pytest.raises(RuntimeError, match="Database not connected"):
-            await db.get_order_stats()
+        # Karena _ensure_connected akan auto-connect, query akan berhasil
+        stats = await db.get_order_stats()
+        assert stats['total'] == 0
+
+        # Cleanup
+        await db.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_get_order_stats_with_mocked_connection_failure_raises(self):
+        """Test get_order_stats raises DatabaseOperationError when connection fails"""
+        db = Database(db_path=Path(":memory:"))
+
+        # Mock _ensure_connected to return False
+        with patch.object(db, '_ensure_connected', return_value=False):
+            with pytest.raises(DatabaseOperationError, match="Database not connected"):
+                await db.get_order_stats()
 
 
 # ============================================================================
@@ -1308,6 +1384,534 @@ class TestStatusTransitionFlow:
         order = await db.get_order(order_id)
 
         assert order['status'] == 'delivered'
+
+
+# ============================================================================
+# BULK UPDATE STATUS TESTS
+# ============================================================================
+
+class TestBulkUpdateStatus:
+    """Tests for bulk_update_status() method"""
+
+    @pytest.mark.asyncio
+    async def test_bulk_update_status_empty_list(self, db):
+        """Test bulk_update_status with empty list returns 0"""
+        result = await db.bulk_update_status([], 'paid')
+        assert result == 0
+
+    @pytest.mark.asyncio
+    async def test_bulk_update_status_single_order(self, db, sample_order_data):
+        """Test bulk_update_status with single order"""
+        order_id = await db.create_order(sample_order_data)
+
+        result = await db.bulk_update_status([order_id], 'paid')
+
+        assert result == 1
+        order = await db.get_order(order_id)
+        assert order['status'] == 'paid'
+
+    @pytest.mark.asyncio
+    async def test_bulk_update_status_multiple_orders(self, db):
+        """Test bulk_update_status with multiple orders"""
+        order_ids = []
+        for i in range(5):
+            order_data = {
+                'customer_phone': f'628{i:010d}',
+                'product_name': f'Product{i}',
+                'variant': 'V1',
+                'unit_price': 10000,
+                'total': 10000
+            }
+            order_id = await db.create_order(order_data)
+            order_ids.append(order_id)
+
+        result = await db.bulk_update_status(order_ids, 'cancelled')
+
+        assert result == 5
+        for order_id in order_ids:
+            order = await db.get_order(order_id)
+            assert order['status'] == 'cancelled'
+
+    @pytest.mark.asyncio
+    async def test_bulk_update_status_with_timestamp(self, db, sample_order_data):
+        """Test bulk_update_status with timestamp field"""
+        order_id = await db.create_order(sample_order_data)
+
+        result = await db.bulk_update_status([order_id], 'paid', timestamp_field='confirmed_at')
+
+        assert result == 1
+        order = await db.get_order(order_id)
+        assert order['status'] == 'paid'
+        assert order['confirmed_at'] is not None
+
+    @pytest.mark.asyncio
+    async def test_bulk_update_status_with_delivered_at_timestamp(self, db, sample_order_data):
+        """Test bulk_update_status with delivered_at timestamp field"""
+        order_id = await db.create_order(sample_order_data)
+
+        result = await db.bulk_update_status([order_id], 'delivered', timestamp_field='delivered_at')
+
+        assert result == 1
+        order = await db.get_order(order_id)
+        assert order['status'] == 'delivered'
+        assert order['delivered_at'] is not None
+
+    @pytest.mark.asyncio
+    async def test_bulk_update_status_partial_success(self, db, sample_order_data):
+        """Test bulk_update_status with mix of existing and non-existing orders"""
+        order_id = await db.create_order(sample_order_data)
+        order_ids = [order_id, "TAM-NONEXIST", "TAM-INVALID1"]
+
+        result = await db.bulk_update_status(order_ids, 'paid')
+
+        # Only the existing order should be updated
+        assert result == 1
+        order = await db.get_order(order_id)
+        assert order['status'] == 'paid'
+
+    @pytest.mark.asyncio
+    async def test_bulk_update_status_invalid_timestamp_field_raises(self, db):
+        """Test bulk_update_status raises ValueError for invalid timestamp_field"""
+        with pytest.raises(ValueError, match="Invalid timestamp_field"):
+            await db.bulk_update_status(["TAM-12345678"], 'paid', timestamp_field='invalid_field')
+
+    @pytest.mark.asyncio
+    async def test_bulk_update_status_connection_failure_raises(self, db):
+        """Test bulk_update_status raises DatabaseOperationError when connection fails"""
+        await db.disconnect()
+
+        # Mock _ensure_connected to return False
+        with patch.object(db, '_ensure_connected', return_value=False):
+            with pytest.raises(DatabaseOperationError, match="Database not connected"):
+                await db.bulk_update_status(["TAM-12345678"], 'paid')
+
+
+# ============================================================================
+# GET DATABASE STATS TESTS
+# ============================================================================
+
+class TestGetDatabaseStats:
+    """Tests for get_database_stats() method"""
+
+    @pytest.mark.asyncio
+    async def test_get_database_stats_returns_dict(self, db):
+        """Test get_database_stats returns dictionary"""
+        stats = await db.get_database_stats()
+        assert isinstance(stats, dict)
+
+    @pytest.mark.asyncio
+    async def test_get_database_stats_contains_expected_keys(self, db):
+        """Test get_database_stats contains all expected keys"""
+        stats = await db.get_database_stats()
+
+        expected_keys = ['file_size_kb', 'order_count', 'index_count', 'wal_size_kb']
+        for key in expected_keys:
+            assert key in stats, f"Missing key: {key}"
+
+    @pytest.mark.asyncio
+    async def test_get_database_stats_empty_database(self, db):
+        """Test get_database_stats with empty database"""
+        stats = await db.get_database_stats()
+
+        assert stats['order_count'] == 0
+
+    @pytest.mark.asyncio
+    async def test_get_database_stats_with_orders(self, db):
+        """Test get_database_stats reflects order count"""
+        # Create 5 orders
+        for i in range(5):
+            order_data = {
+                'customer_phone': f'628{i:010d}',
+                'product_name': f'Product{i}',
+                'variant': 'V1',
+                'unit_price': 10000,
+                'total': 10000
+            }
+            await db.create_order(order_data)
+
+        stats = await db.get_database_stats()
+
+        assert stats['order_count'] == 5
+
+    @pytest.mark.asyncio
+    async def test_get_database_stats_index_count(self, db):
+        """Test get_database_stats returns non-negative index count"""
+        stats = await db.get_database_stats()
+
+        # Database has at least 3 indexes created in _create_tables
+        assert stats['index_count'] >= 3
+
+    @pytest.mark.asyncio
+    async def test_get_database_stats_numeric_values(self, db):
+        """Test get_database_stats returns numeric values"""
+        stats = await db.get_database_stats()
+
+        assert isinstance(stats['file_size_kb'], (int, float))
+        assert isinstance(stats['order_count'], int)
+        assert isinstance(stats['index_count'], int)
+        assert isinstance(stats['wal_size_kb'], (int, float))
+
+
+# ============================================================================
+# PHONE MASKING TESTS
+# ============================================================================
+
+class TestPhoneMasking:
+    """Tests for _mask_phone() utility method"""
+
+    @pytest.mark.asyncio
+    async def test_mask_phone_long_number(self, db):
+        """Test phone masking for long number"""
+        result = db._mask_phone('6281234567890')
+        assert result == '6281****7890'
+
+    @pytest.mark.asyncio
+    async def test_mask_phone_with_whatsapp_suffix(self, db):
+        """Test phone masking removes @s.whatsapp.net suffix"""
+        result = db._mask_phone('6281234567890@s.whatsapp.net')
+        assert result == '6281****7890'
+
+    @pytest.mark.asyncio
+    async def test_mask_phone_short_number(self, db):
+        """Test phone masking for short number (5-8 chars)
+
+        Implementation: if 4 < len <= 8, return '****' + last 4 chars
+        """
+        result = db._mask_phone('12345678')
+        assert result == '****5678'  # len=8, so return ****5678
+
+    @pytest.mark.asyncio
+    async def test_mask_phone_very_short_number(self, db):
+        """Test phone masking for very short number (<=4 chars)
+
+        Implementation: if len <= 4, return '****'
+        """
+        result = db._mask_phone('1234')
+        assert result == '****'  # len=4, so return just ****
+
+    @pytest.mark.asyncio
+    async def test_mask_phone_minimal_number(self, db):
+        """Test phone masking for minimal number
+
+        Implementation: if len <= 4, return '****'
+        """
+        result = db._mask_phone('123')
+        assert result == '****'  # len=3, so return just ****
+
+    @pytest.mark.asyncio
+    async def test_mask_phone_five_chars(self, db):
+        """Test phone masking for 5 character number"""
+        result = db._mask_phone('12345')
+        assert result == '****2345'  # len=5, so return ****2345
+
+
+# ============================================================================
+# UPDATE ORDER STATUS VALIDATION TESTS
+# ============================================================================
+
+class TestUpdateOrderStatusValidation:
+    """Tests for update_order_status() validation"""
+
+    @pytest.mark.asyncio
+    async def test_update_order_status_invalid_timestamp_field_raises(self, db, sample_order_data):
+        """Test update_order_status raises ValueError for invalid timestamp_field"""
+        order_id = await db.create_order(sample_order_data)
+
+        with pytest.raises(ValueError, match="Invalid timestamp_field"):
+            await db.update_order_status(order_id, 'paid', timestamp_field='invalid_field')
+
+    @pytest.mark.asyncio
+    async def test_update_order_status_valid_timestamp_fields(self, db, sample_order_data):
+        """Test update_order_status accepts valid timestamp fields"""
+        order_id1 = await db.create_order(sample_order_data)
+        order_data2 = sample_order_data.copy()
+        order_data2['customer_phone'] = '6289999999999'
+        order_id2 = await db.create_order(order_data2)
+
+        # confirmed_at is valid
+        result1 = await db.update_order_status(order_id1, 'paid', timestamp_field='confirmed_at')
+        assert result1 is True
+
+        # delivered_at is valid
+        result2 = await db.update_order_status(order_id2, 'delivered', timestamp_field='delivered_at')
+        assert result2 is True
+
+
+# ============================================================================
+# CUSTOM EXCEPTIONS TESTS
+# ============================================================================
+
+class TestCustomExceptions:
+    """Tests for custom database exceptions"""
+
+    def test_database_error_is_exception(self):
+        """Test DatabaseError is a subclass of Exception"""
+        from database import DatabaseError
+        assert issubclass(DatabaseError, Exception)
+
+    def test_database_connection_error_is_database_error(self):
+        """Test DatabaseConnectionError is a subclass of DatabaseError"""
+        from database import DatabaseError
+        assert issubclass(DatabaseConnectionError, DatabaseError)
+
+    def test_database_operation_error_is_database_error(self):
+        """Test DatabaseOperationError is a subclass of DatabaseError"""
+        from database import DatabaseError
+        assert issubclass(DatabaseOperationError, DatabaseError)
+
+    def test_database_connection_error_message(self):
+        """Test DatabaseConnectionError can be raised with message"""
+        try:
+            raise DatabaseConnectionError("Connection failed")
+        except DatabaseConnectionError as e:
+            assert str(e) == "Connection failed"
+
+    def test_database_operation_error_message(self):
+        """Test DatabaseOperationError can be raised with message"""
+        try:
+            raise DatabaseOperationError("Operation failed")
+        except DatabaseOperationError as e:
+            assert str(e) == "Operation failed"
+
+
+# ============================================================================
+# EXECUTE WITH RETRY TESTS
+# ============================================================================
+
+class TestExecuteWithRetry:
+    """Tests for _execute_with_retry() internal method"""
+
+    @pytest.mark.asyncio
+    async def test_execute_with_retry_success(self, db):
+        """Test _execute_with_retry executes query successfully"""
+        cursor = await db._execute_with_retry("SELECT 1")
+        row = await cursor.fetchone()
+        assert row[0] == 1
+
+    @pytest.mark.asyncio
+    async def test_execute_with_retry_with_params(self, db, sample_order_data):
+        """Test _execute_with_retry with parameters"""
+        order_id = await db.create_order(sample_order_data)
+
+        cursor = await db._execute_with_retry(
+            "SELECT * FROM orders WHERE order_id = ?",
+            (order_id,)
+        )
+        row = await cursor.fetchone()
+
+        assert row is not None
+        assert row['order_id'] == order_id
+
+    @pytest.mark.asyncio
+    async def test_execute_with_retry_with_commit(self, db):
+        """Test _execute_with_retry with commit=True"""
+        # Insert data with commit
+        await db._execute_with_retry(
+            "INSERT INTO orders (order_id, customer_phone, product_name, variant, unit_price, total, status) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ('TAM-TESTTEST', '6281234567890', 'Test Product', 'V1', 10000, 10000, 'pending'),
+            commit=True
+        )
+
+        # Verify data was committed
+        cursor = await db._execute_with_retry(
+            "SELECT * FROM orders WHERE order_id = ?",
+            ('TAM-TESTTEST',)
+        )
+        row = await cursor.fetchone()
+        assert row is not None
+
+    @pytest.mark.asyncio
+    async def test_execute_with_retry_not_connected_raises(self, db):
+        """Test _execute_with_retry raises when not connected"""
+        await db.disconnect()
+
+        with patch.object(db, '_ensure_connected', return_value=False):
+            with pytest.raises(DatabaseOperationError, match="Database not connected"):
+                await db._execute_with_retry("SELECT 1")
+
+
+# ============================================================================
+# ENSURE CONNECTED TESTS
+# ============================================================================
+
+class TestEnsureConnected:
+    """Tests for _ensure_connected() internal method"""
+
+    @pytest.mark.asyncio
+    async def test_ensure_connected_when_connected(self, db):
+        """Test _ensure_connected returns True when already connected"""
+        result = await db._ensure_connected()
+        assert result is True
+
+    @pytest.mark.asyncio
+    async def test_ensure_connected_when_not_connected(self):
+        """Test _ensure_connected auto-connects when not connected"""
+        db = Database(db_path=Path(":memory:"))
+        assert db.connection is None
+
+        result = await db._ensure_connected()
+
+        assert result is True
+        assert db.connection is not None
+
+        await db.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_ensure_connected_handles_connection_error(self):
+        """Test _ensure_connected returns False on connection error"""
+        db = Database(db_path=Path(":memory:"))
+
+        # Mock connect to raise DatabaseConnectionError
+        with patch.object(db, 'connect', side_effect=DatabaseConnectionError("Test error")):
+            result = await db._ensure_connected()
+            assert result is False
+
+
+# ============================================================================
+# RECENT ORDERS LIMIT VALIDATION TESTS
+# ============================================================================
+
+class TestRecentOrdersLimitValidation:
+    """Tests for get_recent_orders() limit validation"""
+
+    @pytest.mark.asyncio
+    async def test_get_recent_orders_limit_zero_uses_default(self, db):
+        """Test get_recent_orders with limit=0 uses default (10)"""
+        # Create 15 orders
+        for i in range(15):
+            order_data = {
+                'customer_phone': f'628{i:010d}',
+                'product_name': f'Product{i}',
+                'variant': 'V1',
+                'unit_price': 10000,
+                'total': 10000
+            }
+            await db.create_order(order_data)
+
+        orders = await db.get_recent_orders(limit=0)
+
+        # Limit 0 should be corrected to 10 (default)
+        assert len(orders) == 10
+
+    @pytest.mark.asyncio
+    async def test_get_recent_orders_limit_negative_uses_default(self, db):
+        """Test get_recent_orders with negative limit uses default (10)"""
+        # Create 15 orders
+        for i in range(15):
+            order_data = {
+                'customer_phone': f'628{i:010d}',
+                'product_name': f'Product{i}',
+                'variant': 'V1',
+                'unit_price': 10000,
+                'total': 10000
+            }
+            await db.create_order(order_data)
+
+        orders = await db.get_recent_orders(limit=-5)
+
+        # Negative limit should be corrected to 10 (default)
+        assert len(orders) == 10
+
+    @pytest.mark.asyncio
+    async def test_get_recent_orders_limit_exceeds_max_uses_default(self, db):
+        """Test get_recent_orders with limit > 1000 uses default (10)"""
+        # Create 5 orders
+        for i in range(5):
+            order_data = {
+                'customer_phone': f'628{i:010d}',
+                'product_name': f'Product{i}',
+                'variant': 'V1',
+                'unit_price': 10000,
+                'total': 10000
+            }
+            await db.create_order(order_data)
+
+        orders = await db.get_recent_orders(limit=5000)
+
+        # Limit > 1000 should be corrected to 10 (default), returns all 5 since we only have 5
+        assert len(orders) == 5
+
+
+# ============================================================================
+# SEARCH ORDERS LIMIT VALIDATION TESTS
+# ============================================================================
+
+class TestSearchOrdersLimitValidation:
+    """Tests for search_orders() limit validation"""
+
+    @pytest.mark.asyncio
+    async def test_search_orders_limit_zero_uses_default(self, db):
+        """Test search_orders with limit=0 uses default (50)"""
+        # Create 55 orders
+        for i in range(55):
+            order_data = {
+                'customer_phone': f'628{i:010d}',
+                'product_name': f'Product{i}',
+                'variant': 'V1',
+                'unit_price': 10000,
+                'total': 10000
+            }
+            await db.create_order(order_data)
+
+        orders = await db.search_orders(limit=0)
+
+        # Limit 0 should be corrected to 50 (default)
+        assert len(orders) == 50
+
+    @pytest.mark.asyncio
+    async def test_search_orders_limit_negative_uses_default(self, db):
+        """Test search_orders with negative limit uses default (50)"""
+        # Create 55 orders
+        for i in range(55):
+            order_data = {
+                'customer_phone': f'628{i:010d}',
+                'product_name': f'Product{i}',
+                'variant': 'V1',
+                'unit_price': 10000,
+                'total': 10000
+            }
+            await db.create_order(order_data)
+
+        orders = await db.search_orders(limit=-10)
+
+        # Negative limit should be corrected to 50 (default)
+        assert len(orders) == 50
+
+    @pytest.mark.asyncio
+    async def test_search_orders_no_filters_returns_all(self, db):
+        """Test search_orders with no filters returns all orders up to limit"""
+        # Create 5 orders
+        for i in range(5):
+            order_data = {
+                'customer_phone': f'628{i:010d}',
+                'product_name': f'Product{i}',
+                'variant': 'V1',
+                'unit_price': 10000,
+                'total': 10000
+            }
+            await db.create_order(order_data)
+
+        orders = await db.search_orders()
+
+        assert len(orders) == 5
+
+
+# ============================================================================
+# ORDERS BY STATUS INVALID STATUS TESTS
+# ============================================================================
+
+class TestOrdersByStatusValidation:
+    """Tests for get_orders_by_status() with invalid status"""
+
+    @pytest.mark.asyncio
+    async def test_get_orders_by_status_invalid_returns_empty(self, db, sample_order_data):
+        """Test get_orders_by_status with invalid status returns empty (but doesn't raise)"""
+        await db.create_order(sample_order_data)
+
+        # Query with invalid status should return empty list (logged as warning)
+        orders = await db.get_orders_by_status('invalid_status')
+
+        assert orders == []
 
 
 # ============================================================================
