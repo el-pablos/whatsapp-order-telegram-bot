@@ -46,6 +46,10 @@ API_PORT = int(os.getenv("API_PORT", "8765"))
 WA_BRIDGE_PORT = int(os.getenv("WA_BRIDGE_PORT", "3001"))
 WA_BRIDGE_URL = f"http://localhost:{WA_BRIDGE_PORT}"
 
+# Webhook Server (receives messages from Node.js WA client)
+WEBHOOK_HOST = os.getenv("WEBHOOK_HOST", "127.0.0.1")
+WEBHOOK_PORT = int(os.getenv("WEBHOOK_PORT", "8766"))
+
 # Price markup
 PRICE_MARKUP = int(os.getenv("PRICE_MARKUP", "5000"))
 
