@@ -13,11 +13,13 @@ Mengintegrasikan:
 """
 import asyncio
 import logging
+from logging.handlers import RotatingFileHandler
 import signal
 import sys
 import argparse
 from pathlib import Path
 from typing import Optional
+from datetime import datetime
 
 import config
 from database import db
@@ -28,16 +30,69 @@ from order_manager import order_manager
 from webhook_server import create_webhook_server
 
 
-# Setup logging
-logging.basicConfig(
-    level=getattr(logging, config.LOG_LEVEL),
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.FileHandler(config.LOG_FILE),
-        logging.StreamHandler(sys.stdout)
-    ]
-)
-logger = logging.getLogger(__name__)
+def setup_logging():
+    """
+    Configure comprehensive logging with rotation support
+
+    Features:
+    - Console output for real-time monitoring
+    - File output with rotation (max 10MB, keep 5 backups)
+    - Structured format with timestamps
+    - Different log levels per handler
+    """
+    # Create root logger
+    root_logger = logging.getLogger()
+    root_logger.setLevel(logging.DEBUG)  # Capture all levels
+
+    # Clear any existing handlers
+    root_logger.handlers.clear()
+
+    # Create formatters
+    detailed_formatter = logging.Formatter(
+        fmt=config.LOG_FORMAT,
+        datefmt=config.LOG_DATE_FORMAT
+    )
+
+    # Console handler - INFO and above
+    console_handler = logging.StreamHandler(sys.stdout)
+    console_handler.setLevel(getattr(logging, config.LOG_LEVEL, logging.INFO))
+    console_handler.setFormatter(detailed_formatter)
+    root_logger.addHandler(console_handler)
+
+    # File handler with rotation - DEBUG and above
+    file_handler = RotatingFileHandler(
+        filename=config.LOG_FILE,
+        maxBytes=config.LOG_MAX_SIZE,
+        backupCount=config.LOG_BACKUP_COUNT,
+        encoding='utf-8'
+    )
+    file_handler.setLevel(logging.DEBUG)
+    file_handler.setFormatter(detailed_formatter)
+    root_logger.addHandler(file_handler)
+
+    # Error log file - only ERROR and above
+    error_log_path = config.LOG_DIR / "error.log"
+    error_handler = RotatingFileHandler(
+        filename=error_log_path,
+        maxBytes=config.LOG_MAX_SIZE,
+        backupCount=config.LOG_BACKUP_COUNT,
+        encoding='utf-8'
+    )
+    error_handler.setLevel(logging.ERROR)
+    error_handler.setFormatter(detailed_formatter)
+    root_logger.addHandler(error_handler)
+
+    # Suppress noisy third-party loggers
+    logging.getLogger('httpx').setLevel(logging.WARNING)
+    logging.getLogger('httpcore').setLevel(logging.WARNING)
+    logging.getLogger('telethon').setLevel(logging.WARNING)
+    logging.getLogger('aiosqlite').setLevel(logging.WARNING)
+
+    return logging.getLogger(__name__)
+
+
+# Setup logging first
+logger = setup_logging()
 
 
 class TamStoreBot:

@@ -59,9 +59,17 @@ QRIS_PATH = BASE_DIR / "qris.jpg"
 # Timeout
 BOT_RESPONSE_TIMEOUT = int(os.getenv("BOT_RESPONSE_TIMEOUT", "30"))
 
-# Logging
+# Logging Configuration
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
-LOG_FILE = BASE_DIR / "bot.log"
+LOG_DIR = BASE_DIR / "logs"
+LOG_FILE = LOG_DIR / "bot.log"
+LOG_MAX_SIZE = int(os.getenv("LOG_MAX_SIZE", "10485760"))  # 10MB default
+LOG_BACKUP_COUNT = int(os.getenv("LOG_BACKUP_COUNT", "5"))  # Keep 5 backup files
+LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)-20s | %(message)s"
+LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+# Ensure log directory exists
+LOG_DIR.mkdir(exist_ok=True)
 
 # Database
 DATABASE_PATH = BASE_DIR / "tam_store.db"

@@ -1,8 +1,10 @@
 """
 Database Module - SQLite async operations untuk TAM STORE BOT
 Menggunakan aiosqlite untuk non-blocking database operations
+Enhanced with connection retry, transaction rollback, and error recovery
 """
 import aiosqlite
+import asyncio
 import logging
 import uuid
 from datetime import datetime
@@ -15,6 +17,25 @@ logger = logging.getLogger(__name__)
 
 # Database path
 DATABASE_PATH = BASE_DIR / "data" / "orders.db"
+
+# Retry configuration
+MAX_RETRIES = 3
+RETRY_DELAY_SECONDS = 0.5
+
+
+class DatabaseError(Exception):
+    """Base exception for database errors"""
+    pass
+
+
+class DatabaseConnectionError(DatabaseError):
+    """Raised when database connection fails"""
+    pass
+
+
+class DatabaseOperationError(DatabaseError):
+    """Raised when a database operation fails"""
+    pass
 
 
 class Database:
@@ -39,36 +60,164 @@ class Database:
     async def connect(self) -> None:
         """
         Establish database connection dan create tables jika belum ada
+        Dengan retry logic untuk handle temporary connection issues
 
         Raises:
-            Exception: Jika gagal connect ke database
+            DatabaseConnectionError: Jika gagal connect setelah retries
         """
-        try:
-            # Ensure directory exists
-            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        last_error = None
 
-            # Connect dengan row_factory untuk dict-like access
-            self.connection = await aiosqlite.connect(self.db_path)
-            self.connection.row_factory = aiosqlite.Row
+        for attempt in range(MAX_RETRIES):
+            try:
+                # Ensure directory exists
+                self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
-            # Enable foreign keys
-            await self.connection.execute("PRAGMA foreign_keys = ON")
+                logger.debug(f"Attempting to connect to database: {self.db_path} (attempt {attempt + 1}/{MAX_RETRIES})")
 
-            # Create tables
-            await self._create_tables()
+                # Connect dengan row_factory untuk dict-like access
+                self.connection = await aiosqlite.connect(
+                    self.db_path,
+                    timeout=10.0,  # Add connection timeout
+                )
+                self.connection.row_factory = aiosqlite.Row
 
-            logger.info(f"Database connected: {self.db_path}")
+                # Enable WAL mode for better concurrency
+                await self.connection.execute("PRAGMA journal_mode=WAL")
+                # Enable foreign keys
+                await self.connection.execute("PRAGMA foreign_keys = ON")
+                # Set reasonable busy timeout (5 seconds)
+                await self.connection.execute("PRAGMA busy_timeout = 5000")
 
-        except Exception as e:
-            logger.error(f"Failed to connect database: {e}")
-            raise
+                # Create tables
+                await self._create_tables()
+
+                # Log database file size
+                db_size = self.db_path.stat().st_size if self.db_path.exists() else 0
+                logger.info(f"Database connected: {self.db_path} (size: {db_size / 1024:.2f} KB)")
+                return
+
+            except aiosqlite.OperationalError as e:
+                last_error = e
+                logger.warning(f"Database connection attempt {attempt + 1}/{MAX_RETRIES} failed: {e}")
+                if attempt < MAX_RETRIES - 1:
+                    await asyncio.sleep(RETRY_DELAY_SECONDS * (attempt + 1))
+                    # Close connection if it was partially opened
+                    if self.connection:
+                        try:
+                            await self.connection.close()
+                        except:
+                            pass
+                        self.connection = None
+                else:
+                    logger.error(f"Failed to connect to database after {MAX_RETRIES} attempts")
+                    raise DatabaseConnectionError(f"Failed to connect to database: {e}") from e
+
+            except Exception as e:
+                logger.error(f"Unexpected error connecting to database: {type(e).__name__}: {e}", exc_info=True)
+                raise DatabaseConnectionError(f"Database connection failed: {e}") from e
 
     async def disconnect(self) -> None:
         """Close database connection gracefully"""
         if self.connection:
-            await self.connection.close()
-            self.connection = None
-            logger.info("Database disconnected")
+            try:
+                # Commit any pending transactions
+                await self.connection.commit()
+            except Exception as e:
+                logger.warning(f"Error committing during disconnect: {e}")
+            finally:
+                try:
+                    await self.connection.close()
+                except Exception as e:
+                    logger.warning(f"Error closing database connection: {e}")
+                self.connection = None
+                logger.info("Database disconnected")
+
+    async def _ensure_connected(self) -> bool:
+        """
+        Ensure database is connected, reconnect if needed
+
+        Returns:
+            True if connected, False otherwise
+        """
+        if self.connection is None:
+            try:
+                await self.connect()
+                return True
+            except DatabaseConnectionError:
+                return False
+        return True
+
+    async def _execute_with_retry(
+        self,
+        query: str,
+        params: tuple = (),
+        commit: bool = False
+    ) -> aiosqlite.Cursor:
+        """
+        Execute query with retry logic and automatic rollback on failure
+
+        Args:
+            query: SQL query to execute
+            params: Query parameters
+            commit: Whether to commit after execution
+
+        Returns:
+            Cursor object
+
+        Raises:
+            DatabaseOperationError: If operation fails after retries
+        """
+        if not await self._ensure_connected():
+            raise DatabaseOperationError("Database not connected")
+
+        last_error = None
+
+        for attempt in range(MAX_RETRIES):
+            try:
+                cursor = await self.connection.execute(query, params)
+                if commit:
+                    await self.connection.commit()
+                return cursor
+
+            except aiosqlite.OperationalError as e:
+                last_error = e
+                error_msg = str(e).lower()
+
+                # Database locked - retry with backoff
+                if "locked" in error_msg or "busy" in error_msg:
+                    logger.warning(f"Database locked (attempt {attempt + 1}/{MAX_RETRIES}): {e}")
+                    if attempt < MAX_RETRIES - 1:
+                        await asyncio.sleep(RETRY_DELAY_SECONDS * (attempt + 1))
+                        continue
+
+                # Rollback on error
+                try:
+                    await self.connection.rollback()
+                except:
+                    pass
+
+                if attempt == MAX_RETRIES - 1:
+                    logger.error(f"Database operation failed after {MAX_RETRIES} attempts: {e}")
+                    raise DatabaseOperationError(f"Database operation failed: {e}") from e
+
+            except aiosqlite.IntegrityError as e:
+                # Constraint violation - don't retry
+                logger.error(f"Database integrity error: {e}")
+                try:
+                    await self.connection.rollback()
+                except:
+                    pass
+                raise DatabaseOperationError(f"Integrity constraint violation: {e}") from e
+
+            except Exception as e:
+                logger.error(f"Unexpected database error: {type(e).__name__}: {e}")
+                try:
+                    await self.connection.rollback()
+                except:
+                    pass
+                raise DatabaseOperationError(f"Database operation failed: {e}") from e
+
+        raise DatabaseOperationError(f"Database operation failed after {MAX_RETRIES} attempts: {last_error}")
 
     async def _create_tables(self) -> None:
         """
@@ -142,7 +291,7 @@ class Database:
 
     async def create_order(self, order_data: Dict) -> str:
         """
-        Create new order di database
+        Create new order di database dengan transaction rollback support
 
         Args:
             order_data: Dictionary berisi:
@@ -159,44 +308,77 @@ class Database:
             Order ID yang di-generate
 
         Raises:
-            RuntimeError: Jika database tidak connected
+            DatabaseOperationError: Jika database operation gagal
             ValueError: Jika required field tidak ada
         """
-        if not self.connection:
-            raise RuntimeError("Database not connected")
-
         # Validate required fields
         required = ['customer_phone', 'product_name', 'variant', 'unit_price', 'total']
         for field in required:
             if field not in order_data:
+                logger.error(f"Missing required field in order_data: {field}")
                 raise ValueError(f"Missing required field: {field}")
 
         # Generate order ID
         order_id = self._generate_order_id()
 
-        # Insert order
-        await self.connection.execute("""
-            INSERT INTO orders (
-                order_id, customer_phone, customer_name,
-                product_name, variant, quantity,
-                unit_price, total, notes
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            order_id,
-            order_data['customer_phone'],
-            order_data.get('customer_name'),
-            order_data['product_name'],
-            order_data['variant'],
-            order_data.get('quantity', 1),
-            order_data['unit_price'],
-            order_data['total'],
-            order_data.get('notes')
-        ))
+        # Log order creation attempt (mask phone for privacy)
+        masked_phone = self._mask_phone(order_data['customer_phone'])
+        logger.debug(
+            f"Creating order: {order_id} | "
+            f"Customer: {masked_phone} | "
+            f"Product: {order_data['product_name']} ({order_data['variant']}) | "
+            f"Qty: {order_data.get('quantity', 1)} | "
+            f"Total: Rp {order_data['total']:,}"
+        )
 
-        await self.connection.commit()
+        try:
+            # Insert order with retry
+            await self._execute_with_retry(
+                """
+                INSERT INTO orders (
+                    order_id, customer_phone, customer_name,
+                    product_name, variant, quantity,
+                    unit_price, total, notes
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    order_id,
+                    order_data['customer_phone'],
+                    order_data.get('customer_name'),
+                    order_data['product_name'],
+                    order_data['variant'],
+                    order_data.get('quantity', 1),
+                    order_data['unit_price'],
+                    order_data['total'],
+                    order_data.get('notes')
+                ),
+                commit=True
+            )
 
-        logger.info(f"Order created: {order_id}")
-        return order_id
+            logger.info(f"Order created successfully: {order_id}")
+            return order_id
+
+        except DatabaseOperationError:
+            raise
+        except Exception as e:
+            logger.error(f"Failed to create order: {type(e).__name__}: {e}")
+            raise DatabaseOperationError(f"Failed to create order: {e}") from e
+
+    def _mask_phone(self, phone: str) -> str:
+        """
+        Mask phone number for privacy in logs
+
+        Args:
+            phone: Phone number string
+
+        Returns:
+            Masked phone (e.g., 6282****1234)
+        """
+        # Remove @s.whatsapp.net suffix if present
+        clean = phone.replace("@s.whatsapp.net", "")
+        if len(clean) > 8:
+            return f"{clean[:4]}****{clean[-4:]}"
+        return "****" + clean[-4:] if len(clean) > 4 else "****"
 
     async def get_order(self, order_id: str) -> Optional[Dict]:
         """
@@ -207,20 +389,27 @@ class Database:
 
         Returns:
             Order dictionary atau None jika tidak ditemukan
+
+        Raises:
+            DatabaseOperationError: Jika query gagal
         """
-        if not self.connection:
-            raise RuntimeError("Database not connected")
+        try:
+            cursor = await self._execute_with_retry(
+                "SELECT * FROM orders WHERE order_id = ?",
+                (order_id,)
+            )
 
-        cursor = await self.connection.execute(
-            "SELECT * FROM orders WHERE order_id = ?",
-            (order_id,)
-        )
+            row = await cursor.fetchone()
 
-        row = await cursor.fetchone()
+            if row:
+                return self._row_to_dict(row)
+            return None
 
-        if row:
-            return self._row_to_dict(row)
-        return None
+        except DatabaseOperationError:
+            raise
+        except Exception as e:
+            logger.error(f"Failed to get order: {type(e).__name__}: {e}")
+            raise DatabaseOperationError(f"Failed to get order: {e}") from e
 
     async def get_orders_by_status(self, status: str) -> List[Dict]:
         """
@@ -231,17 +420,29 @@ class Database:
 
         Returns:
             List of order dictionaries
+
+        Raises:
+            DatabaseOperationError: Jika query gagal
         """
-        if not self.connection:
-            raise RuntimeError("Database not connected")
+        # Validate status
+        valid_statuses = ['pending', 'paid', 'delivered', 'cancelled']
+        if status not in valid_statuses:
+            logger.warning(f"Invalid status: {status}. Valid: {valid_statuses}")
 
-        cursor = await self.connection.execute(
-            "SELECT * FROM orders WHERE status = ? ORDER BY created_at DESC",
-            (status,)
-        )
+        try:
+            cursor = await self._execute_with_retry(
+                "SELECT * FROM orders WHERE status = ? ORDER BY created_at DESC",
+                (status,)
+            )
 
-        rows = await cursor.fetchall()
-        return [self._row_to_dict(row) for row in rows]
+            rows = await cursor.fetchall()
+            return [self._row_to_dict(row) for row in rows]
+
+        except DatabaseOperationError:
+            raise
+        except Exception as e:
+            logger.error(f"Failed to get orders by status: {type(e).__name__}: {e}")
+            raise DatabaseOperationError(f"Failed to get orders by status: {e}") from e
 
     async def get_orders_by_customer(self, customer_phone: str) -> List[Dict]:
         """
@@ -252,17 +453,24 @@ class Database:
 
         Returns:
             List of order dictionaries
+
+        Raises:
+            DatabaseOperationError: Jika query gagal
         """
-        if not self.connection:
-            raise RuntimeError("Database not connected")
+        try:
+            cursor = await self._execute_with_retry(
+                "SELECT * FROM orders WHERE customer_phone = ? ORDER BY created_at DESC",
+                (customer_phone,)
+            )
 
-        cursor = await self.connection.execute(
-            "SELECT * FROM orders WHERE customer_phone = ? ORDER BY created_at DESC",
-            (customer_phone,)
-        )
+            rows = await cursor.fetchall()
+            return [self._row_to_dict(row) for row in rows]
 
-        rows = await cursor.fetchall()
-        return [self._row_to_dict(row) for row in rows]
+        except DatabaseOperationError:
+            raise
+        except Exception as e:
+            logger.error(f"Failed to get orders by customer: {type(e).__name__}: {e}")
+            raise DatabaseOperationError(f"Failed to get orders by customer: {e}") from e
 
     async def update_order_status(
         self,
@@ -271,7 +479,7 @@ class Database:
         timestamp_field: Optional[str] = None
     ) -> bool:
         """
-        Update order status
+        Update order status with transaction rollback support
 
         Args:
             order_id: Order ID
@@ -280,27 +488,39 @@ class Database:
 
         Returns:
             True jika berhasil, False jika order tidak ditemukan
+
+        Raises:
+            DatabaseOperationError: Jika update gagal
         """
-        if not self.connection:
-            raise RuntimeError("Database not connected")
+        # Validate timestamp_field to prevent SQL injection
+        valid_timestamp_fields = ['confirmed_at', 'delivered_at', None]
+        if timestamp_field not in valid_timestamp_fields:
+            logger.error(f"Invalid timestamp_field: {timestamp_field}")
+            raise ValueError(f"Invalid timestamp_field: {timestamp_field}")
 
-        # Build query
-        if timestamp_field:
-            query = f"UPDATE orders SET status = ?, {timestamp_field} = ? WHERE order_id = ?"
-            params = (status, datetime.now().isoformat(), order_id)
-        else:
-            query = "UPDATE orders SET status = ? WHERE order_id = ?"
-            params = (status, order_id)
+        try:
+            # Build query
+            if timestamp_field:
+                query = f"UPDATE orders SET status = ?, {timestamp_field} = ? WHERE order_id = ?"
+                params = (status, datetime.now().isoformat(), order_id)
+            else:
+                query = "UPDATE orders SET status = ? WHERE order_id = ?"
+                params = (status, order_id)
 
-        cursor = await self.connection.execute(query, params)
-        await self.connection.commit()
+            cursor = await self._execute_with_retry(query, params, commit=True)
 
-        if cursor.rowcount > 0:
-            logger.info(f"Order {order_id} status updated to: {status}")
-            return True
+            if cursor.rowcount > 0:
+                logger.info(f"Order {order_id} status updated to: {status}")
+                return True
 
-        logger.warning(f"Order not found: {order_id}")
-        return False
+            logger.warning(f"Order not found: {order_id}")
+            return False
+
+        except DatabaseOperationError:
+            raise
+        except Exception as e:
+            logger.error(f"Failed to update order status: {type(e).__name__}: {e}")
+            raise DatabaseOperationError(f"Failed to update order status: {e}") from e
 
     async def confirm_payment(self, order_id: str) -> bool:
         """

@@ -194,12 +194,15 @@ class MessageHandler:
     
     async def _handle_catalog(self, sender_jid: str):
         """Handle catalog request"""
+        logger.debug(f"Fetching catalog for {mask_phone(sender_jid)}")
+
         # Send loading message
         await self._send_message(sender_jid, WhatsAppFormatter.format_loading())
-        
+
         # Fetch products
         products = await telegram_client.get_products(force_refresh=False)
-        
+        logger.debug(f"Catalog fetched: {len(products)} products")
+
         # Format and send catalog
         catalog_text = WhatsAppFormatter.format_catalog(products)
         await self._send_message(sender_jid, catalog_text)
@@ -363,16 +366,21 @@ class MessageHandler:
     async def _send_message(self, to_jid: str, text: str):
         """Send message via WhatsApp client"""
         if self.wa_client:
+            masked_to = mask_phone(to_jid)
+            text_preview = text[:30] + "..." if len(text) > 30 else text
+            logger.debug(f"SEND | To: {masked_to} | Preview: {text_preview}")
             await self.wa_client.send_message(to_jid, text)
         else:
-            logger.error("WA client not set")
-    
+            logger.error("WA client not set - cannot send message")
+
     async def _send_image(self, to_jid: str, image_path, caption: str = ""):
         """Send image via WhatsApp client"""
         if self.wa_client:
+            masked_to = mask_phone(to_jid)
+            logger.debug(f"SEND_IMG | To: {masked_to} | Path: {image_path}")
             await self.wa_client.send_image(to_jid, image_path, caption)
         else:
-            logger.error("WA client not set")
+            logger.error("WA client not set - cannot send image")
     
     async def _send_error(self, to_jid: str, error_msg: str):
         """Send formatted error message"""
