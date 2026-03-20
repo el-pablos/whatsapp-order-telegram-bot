@@ -66,12 +66,12 @@ class OrderRequest(BaseModel):
 class OrderResponse(BaseModel):
     """Response for order creation"""
     success: bool
-    order_id: Optional[str] = None
+    order_id: Optional[str] = Field(default=None, description="Order ID format: TAM-XXXXXXXX")
     product: Optional[str] = None
     variant: Optional[str] = None
-    quantity: int = 1
-    unit_price: int = 0
-    total: int = 0
+    quantity: int = Field(default=1, ge=1)
+    unit_price: int = Field(default=0, ge=0)
+    total: int = Field(default=0, ge=0)
     qris_url: str = "/static/qris.jpg"
     instructions: str = ""
     error: Optional[str] = None
@@ -87,16 +87,32 @@ class HealthResponse(BaseModel):
 
 class Order(BaseModel):
     """Order model untuk tracking pesanan"""
-    order_id: str
-    customer_phone: str
-    customer_name: Optional[str] = None
-    product_name: str
-    variant: str
-    quantity: int = 1
-    unit_price: int
-    total: int
-    status: str = "pending"  # pending, paid, delivered, cancelled
-    created_at: Optional[datetime] = None
-    confirmed_at: Optional[datetime] = None
-    delivered_at: Optional[datetime] = None
-    notes: Optional[str] = None
+    order_id: str = Field(..., pattern=r'^TAM-[A-Z0-9]{8}$', description="Order ID format: TAM-XXXXXXXX")
+    customer_phone: str = Field(..., min_length=10, description="Customer WhatsApp number")
+    customer_name: Optional[str] = Field(default=None, description="Customer name")
+    product_name: str = Field(..., min_length=1, description="Product name")
+    variant: str = Field(..., min_length=1, description="Product variant")
+    quantity: int = Field(default=1, ge=1, description="Order quantity")
+    unit_price: int = Field(..., ge=0, description="Price per unit")
+    total: int = Field(..., ge=0, description="Total price (unit_price * quantity)")
+    status: OrderStatus = Field(default='pending', description="Order status: pending, paid, delivered, cancelled")
+    created_at: Optional[datetime] = Field(default_factory=datetime.now, description="Order creation timestamp")
+    confirmed_at: Optional[datetime] = Field(default=None, description="Payment confirmation timestamp")
+    delivered_at: Optional[datetime] = Field(default=None, description="Delivery timestamp")
+    notes: Optional[str] = Field(default=None, description="Additional notes")
+
+    @field_validator('total')
+    @classmethod
+    def validate_total(cls, v, info):
+        """Validate total matches unit_price * quantity"""
+        if 'unit_price' in info.data and 'quantity' in info.data:
+            expected = info.data['unit_price'] * info.data['quantity']
+            if v != expected:
+                raise ValueError(f'total must equal unit_price * quantity ({expected})')
+        return v
+
+    class Config:
+        """Pydantic config"""
+        json_encoders = {
+            datetime: lambda v: v.isoformat() if v else None
+        }

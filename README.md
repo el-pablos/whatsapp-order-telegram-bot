@@ -110,31 +110,31 @@ Sistem menggunakan arsitektur hybrid **Python + Node.js**:
 ├─────────────────────────────────────────────────────────────────┤
 │  id              INTEGER     PRIMARY KEY AUTOINCREMENT          │
 │  order_id        TEXT        UNIQUE NOT NULL (TAM-XXXXXXXX)     │
-│  user_id         TEXT        NOT NULL (WhatsApp JID)            │
-│  user_name       TEXT        NOT NULL                           │
-│  product         TEXT        NOT NULL                           │
-│  variant         TEXT                                           │
-│  price           INTEGER     (unit price with markup)           │
-│  quantity        INTEGER     DEFAULT 1                          │
-│  total           INTEGER     (price * quantity)                 │
-│  state           TEXT        NOT NULL (enum: see below)         │
-│  created_at      DATETIME    NOT NULL                           │
-│  updated_at      DATETIME    NOT NULL                           │
-│  qris_sent_at    DATETIME                                       │
-│  payment_proof   TEXT        (file path)                        │
+│  customer_phone  TEXT        NOT NULL (WhatsApp phone number)   │
+│  customer_name   TEXT                                           │
+│  product_name    TEXT        NOT NULL                           │
+│  variant         TEXT        NOT NULL                           │
+│  quantity        INTEGER     NOT NULL DEFAULT 1                 │
+│  unit_price      INTEGER     NOT NULL (with markup)             │
+│  total           INTEGER     NOT NULL (unit_price * quantity)   │
+│  status          TEXT        NOT NULL DEFAULT 'pending'         │
+│  created_at      TIMESTAMP   DEFAULT CURRENT_TIMESTAMP          │
+│  confirmed_at    TIMESTAMP                                      │
+│  delivered_at    TIMESTAMP                                      │
+│  notes           TEXT                                           │
 ├─────────────────────────────────────────────────────────────────┤
-│  INDEX idx_user_id ON orders(user_id)                           │
-│  INDEX idx_state ON orders(state)                               │
+│  INDEX idx_orders_status ON orders(status)                      │
+│  INDEX idx_orders_customer ON orders(customer_phone)            │
+│  INDEX idx_orders_created ON orders(created_at DESC)            │
 └─────────────────────────────────────────────────────────────────┘
 
 ┌─────────────────────────────────────────────────────────────────┐
-│                        ORDER STATES                             │
+│                        ORDER STATUSES                           │
 ├─────────────────────────────────────────────────────────────────┤
-│  IDLE              │  No active order                           │
-│  SELECTING_VARIANT │  Waiting for variant selection             │
-│  CONFIRMING        │  Waiting for confirmation                  │
-│  WAITING_PAYMENT   │  QRIS sent, waiting for payment proof      │
-│  COMPLETED         │  Order finished (paid/cancelled)           │
+│  pending    │  Order created, waiting for payment               │
+│  paid       │  Payment confirmed by owner                       │
+│  delivered  │  Product delivered to customer                    │
+│  cancelled  │  Order cancelled (by customer or owner)           │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
