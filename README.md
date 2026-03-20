@@ -546,6 +546,187 @@ python main.py --pair-qr
 
 ---
 
+## 🔧 Development
+
+### Running Tests
+
+```bash
+# Test semua komponen
+python test_scraper.py      # Test Telegram scraper
+python test_formatter.py    # Test message formatter
+node test_wa_client.js      # Test WhatsApp client
+
+# Test koneksi semua services
+python main.py --test
+```
+
+### Project Structure
+
+```
+.
+├── Core Modules
+│   ├── main.py              # Entry point & CLI
+│   ├── config.py            # Configuration loader
+│   ├── models.py            # Data models (Pydantic)
+│   └── database.py          # SQLite async operations
+│
+├── Business Logic
+│   ├── message_handler.py   # Message routing & commands
+│   ├── order_manager.py     # Order state machine
+│   ├── message_formatter.py # WhatsApp message templates
+│   └── product_parser.py    # Product parsing & search
+│
+├── External Integrations
+│   ├── telegram_client.py   # Telegram scraper (Telethon)
+│   ├── wa_client.js         # WhatsApp client (Baileys)
+│   └── wa_client.py         # Python wrapper for Node.js
+│
+├── Tests
+│   ├── test_scraper.py      # Telegram scraper tests
+│   ├── test_formatter.py    # Formatter tests
+│   └── test_wa_client.js    # WhatsApp client tests
+│
+└── Scripts
+    ├── start.sh             # Production startup
+    └── run.sh               # Development runner
+```
+
+### Code Style
+
+- **Python**: Follow PEP 8 style guide
+- **JavaScript**: Use ES6+ syntax, prefer `const`/`let` over `var`
+- **Docstrings**: Google-style docstrings untuk semua functions
+- **Comments**: Bahasa Indonesia untuk comments, English untuk code
+
+### Logging
+
+```python
+# Python logging
+import logging
+logger = logging.getLogger(__name__)
+
+logger.info("Normal operation")
+logger.warning("Something unexpected")
+logger.error(f"Error occurred: {e}")
+```
+
+```javascript
+// Node.js logging (pino)
+const pino = require('pino');
+const logger = pino({ level: 'info' });
+
+logger.info('Normal operation');
+logger.warn('Something unexpected');
+logger.error({ err }, 'Error occurred');
+```
+
+---
+
+## 🤝 Contributing
+
+Kontribusi sangat diterima! Berikut cara berkontribusi ke project ini:
+
+### Cara Berkontribusi
+
+1. **Fork Repository**
+   ```bash
+   # Fork via GitHub, lalu clone fork kamu
+   git clone https://github.com/YOUR_USERNAME/whatsapp-order-telegram-bot.git
+   cd whatsapp-order-telegram-bot
+   ```
+
+2. **Buat Branch Baru**
+   ```bash
+   git checkout -b feature/fitur-baru
+   # atau
+   git checkout -b fix/bug-fix
+   ```
+
+3. **Setup Development Environment**
+   ```bash
+   # Python dependencies
+   pip install -r requirements.txt
+
+   # Node.js dependencies
+   npm install
+
+   # Copy environment template
+   cp .env.example .env
+   # Edit .env dengan credentials kamu
+   ```
+
+4. **Buat Perubahan**
+   - Tulis code sesuai style guide
+   - Tambahkan tests untuk fitur baru
+   - Update dokumentasi jika diperlukan
+
+5. **Test Perubahan**
+   ```bash
+   # Run all tests
+   python test_scraper.py
+   python test_formatter.py
+   python main.py --test
+   ```
+
+6. **Commit Perubahan**
+   ```bash
+   git add .
+   git commit -m "feat: tambah fitur X"
+   # atau
+   git commit -m "fix: perbaiki bug Y"
+   ```
+
+7. **Push & Create Pull Request**
+   ```bash
+   git push origin feature/fitur-baru
+   # Buat Pull Request via GitHub
+   ```
+
+### Commit Message Convention
+
+Gunakan format berikut untuk commit messages:
+
+| Prefix | Deskripsi | Contoh |
+|--------|-----------|--------|
+| `feat:` | Fitur baru | `feat: tambah command /status` |
+| `fix:` | Bug fix | `fix: perbaiki parsing harga` |
+| `docs:` | Dokumentasi | `docs: update README` |
+| `style:` | Formatting | `style: fix indentation` |
+| `refactor:` | Refactoring | `refactor: simplify order flow` |
+| `test:` | Testing | `test: tambah unit test` |
+| `chore:` | Maintenance | `chore: update dependencies` |
+
+### Pull Request Guidelines
+
+- PR title harus jelas dan deskriptif
+- Sertakan deskripsi perubahan di body PR
+- Link ke issue terkait (jika ada)
+- Pastikan semua tests pass
+- Request review dari maintainer
+
+### Reporting Issues
+
+Gunakan GitHub Issues untuk melaporkan bug atau request fitur:
+
+1. **Bug Report**: Sertakan steps to reproduce, expected behavior, actual behavior
+2. **Feature Request**: Jelaskan use case dan benefit dari fitur yang diajukan
+
+### Code of Conduct
+
+- Be respectful dan professional
+- Konstruktif dalam memberikan feedback
+- Bantu newcomers yang bertanya
+- Tidak ada diskriminasi dalam bentuk apapun
+
+---
+
+## 📞 Support
+
+- **GitHub Issues**: Untuk bug reports dan feature requests
+- **WhatsApp**: Hubungi admin untuk pertanyaan teknis
+
+---
+
 ## Lisensi
 
 MIT License
