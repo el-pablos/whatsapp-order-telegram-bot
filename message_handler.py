@@ -1,0 +1,268 @@
+"""
+Message Handler - Routes and handles incoming WhatsApp messages
+"""
+import logging
+import re
+from typing import Optional, Tuple
+
+import config
+from telegram_client import telegram_client
+from order_manager import order_manager
+from message_formatter import WhatsAppFormatter
+from product_parser import ProductParser
+from models import Product
+
+logger = logging.getLogger(__name__)
+
+
+class MessageHandler:
+    """Handles incoming WhatsApp messages and routes to appropriate actions"""
+    
+    def __init__(self):
+        self.wa_client = None  # Set by main.py
+        
+    def set_wa_client(self, client):
+        """Set WhatsApp client reference"""
+        self.wa_client = client
+    
+    async def handle_message(self, sender_jid: str, message_text: str):
+        """
+        Main message handler - routes messages to appropriate functions
+        
+        Args:
+            sender_jid: Sender WhatsApp JID (e.g., 628221081993@s.whatsapp.net)
+            message_text: Message text content
+        """
+        try:
+            logger.info(f"📨 Message from {sender_jid}: {message_text}")
+            
+            # Normalize message
+            text = message_text.strip().lower()
+            
+            # Handle commands
+            if text in ["start", "/start", "hi", "halo", "hello"]:
+                await self._handle_start(sender_jid)
+            
+            elif text in ["katalog", "catalog", "produk", "list", "menu"]:
+                await self._handle_catalog(sender_jid)
+            
+            elif text in ["help", "bantuan", "?"]:
+                await self._handle_help(sender_jid)
+            
+            elif text.startswith("order ") or text.startswith("pesan "):
+                await self._handle_order_command(sender_jid, message_text)
+            
+            else:
+                # Try to parse as product search or order
+                await self._handle_product_query(sender_jid, message_text)
+            
+        except Exception as e:
+            logger.error(f"Error handling message: {e}")
+            await self._send_error(sender_jid, "Maaf, terjadi error. Coba lagi ya!")
+    
+    async def _handle_start(self, sender_jid: str):
+        """Handle start/greeting message"""
+        message = (
+            "👋 *Halo! Selamat datang di TAM STORE*\n\n"
+            "🛒 *Premium Account Reseller*\n"
+            "Jual akun premium berbagai platform\n\n"
+            "📋 *Menu Utama:*\n"
+            "• Ketik *katalog* - Lihat semua produk\n"
+            "• Ketik nama produk - Info detail\n"
+            "• Ketik *bantuan* - Panduan lengkap\n\n"
+            "💳 *Pembayaran:* QRIS\n"
+            "🚀 *Proses:* Cepat & Aman\n\n"
+            "Mau order apa hari ini? 😊"
+        )
+        await self._send_message(sender_jid, message)
+    
+    async def _handle_catalog(self, sender_jid: str):
+        """Handle catalog request"""
+        # Send loading message
+        await self._send_message(sender_jid, WhatsAppFormatter.format_loading())
+        
+        # Fetch products
+        products = await telegram_client.get_products(force_refresh=False)
+        
+        # Format and send catalog
+        catalog_text = WhatsAppFormatter.format_catalog(products)
+        await self._send_message(sender_jid, catalog_text)
+    
+    async def _handle_help(self, sender_jid: str):
+        """Handle help request"""
+        message = (
+            "❓ *PANDUAN TAM STORE BOT*\n"
+            "=" * 35 + "\n\n"
+            "📋 *CARA LIHAT KATALOG*\n"
+            "Ketik: *katalog* atau *produk*\n\n"
+            "🔍 *CARA CEK PRODUK*\n"
+            "Ketik nama produk yang dicari\n"
+            "Contoh: *netflix* atau *spotify*\n\n"
+            "🛒 *CARA ORDER*\n"
+            "1. Ketik nama produk\n"
+            "2. Pilih variant (jika ada)\n"
+            "3. Konfirmasi jumlah\n"
+            "4. Scan QRIS untuk bayar\n"
+            "5. Kirim bukti pembayaran\n\n"
+            "💳 *PEMBAYARAN*\n"
+            "• Via QRIS TAM STORE\n"
+            "• Transfer sesuai nominal\n"
+            "• Kirim screenshot bukti\n\n"
+            "⏰ *JAM OPERASIONAL*\n"
+            "Senin - Minggu: 08:00 - 22:00 WIB\n\n"
+            "📞 *BUTUH BANTUAN?*\n"
+            "Hubungi admin untuk pertanyaan\n\n"
+            "_Terima kasih sudah order di TAM STORE!_ 🚀"
+        )
+        await self._send_message(sender_jid, message)
+    
+    async def _handle_product_query(self, sender_jid: str, query: str):
+        """
+        Handle product search/query
+        Tries to find matching product and show details
+        """
+        # Get products
+        products = await telegram_client.get_products()
+        
+        # Search for matching product
+        query_lower = query.strip().lower()
+        matches = [p for p in products if query_lower in p.name.lower()]
+        
+        if not matches:
+            # No match - suggest catalog
+            message = (
+                f"❓ *Produk '{query}' tidak ditemukan*\n\n"
+                "Ketik *katalog* untuk lihat semua produk yang tersedia 📋"
+            )
+            await self._send_message(sender_jid, message)
+            return
+        
+        if len(matches) == 1:
+            # Single match - show detail
+            product = matches[0]
+            detail = WhatsAppFormatter.format_product_detail(product)
+            await self._send_message(sender_jid, detail)
+            
+            # Offer to order
+            if product.available:
+                await self._offer_order(sender_jid, product)
+        else:
+            # Multiple matches - list them
+            message = f"🔍 *Ditemukan {len(matches)} produk:*\n\n"
+            for i, p in enumerate(matches[:10], 1):
+                status = "✅" if p.available else "❌"
+                message += f"{i}. {status} {p.name} - {p.variant}\n"
+            message += "\n💡 Ketik nama produk untuk detail lengkap"
+            await self._send_message(sender_jid, message)
+    
+    async def _offer_order(self, sender_jid: str, product: Product):
+        """Offer to create order for product"""
+        message = (
+            f"\n📦 *Mau order {product.name}?*\n"
+            f"Konfirmasi dengan ketik:\n"
+            f"*order {product.name}*\n\n"
+            f"Atau ketik jumlah yang mau dibeli:\n"
+            f"*order {product.name} 2* (untuk 2 unit)"
+        )
+        await self._send_message(sender_jid, message)
+    
+    async def _handle_order_command(self, sender_jid: str, command: str):
+        """
+        Handle order command
+        Format: order <product_name> [quantity]
+        """
+        # Parse command
+        parts = command.strip().split()
+        if len(parts) < 2:
+            await self._send_message(sender_jid, "Format: *order <nama produk> [jumlah]*")
+            return
+        
+        # Extract product name and quantity
+        product_name = " ".join(parts[1:-1]) if len(parts) > 2 and parts[-1].isdigit() else " ".join(parts[1:])
+        quantity = int(parts[-1]) if len(parts) > 2 and parts[-1].isdigit() else 1
+        
+        # Find product
+        product = await telegram_client.get_product_detail(product_name)
+        
+        if not product:
+            message = f"❌ Produk '{product_name}' tidak ditemukan\n\nKetik *katalog* untuk lihat produk"
+            await self._send_message(sender_jid, message)
+            return
+        
+        if not product.available:
+            message = f"❌ Maaf, *{product.name}* stok habis\n\nCoba produk lain ya! 🙏"
+            await self._send_message(sender_jid, message)
+            return
+        
+        if quantity > product.stock:
+            message = (
+                f"❌ *Stok tidak cukup*\n\n"
+                f"Tersedia: {product.stock}\n"
+                f"Diminta: {quantity}\n\n"
+                f"Silakan kurangi jumlah order 🙏"
+            )
+            await self._send_message(sender_jid, message)
+            return
+        
+        # Create order
+        order = order_manager.create_order(sender_jid, product, quantity)
+        
+        # Format order confirmation
+        confirmation = WhatsAppFormatter.format_order_confirmation(
+            order_id=order.order_id,
+            product_name=product.name,
+            variant=product.variant,
+            quantity=quantity,
+            unit_price=product.price,
+            total=order.total,
+            qris_url="/qris.jpg"
+        )
+        
+        # Send confirmation
+        await self._send_message(sender_jid, confirmation)
+        
+        # Send QRIS image
+        if config.QRIS_PATH.exists():
+            await self._send_image(sender_jid, config.QRIS_PATH, "QRIS TAM STORE")
+        
+        # Notify owner
+        await self._notify_owner_new_order(order)
+    
+    async def _notify_owner_new_order(self, order):
+        """Send order notification to owner"""
+        # Extract phone number from JID (remove @s.whatsapp.net)
+        customer_phone = order.customer_jid.split("@")[0]
+
+        message = WhatsAppFormatter.format_new_order_notification(
+            order_id=order.order_id,
+            customer_phone=customer_phone,
+            product_name=order.product.name,
+            variant=order.product.variant,
+            quantity=order.quantity,
+            total=order.total
+        )
+
+        await self._send_message(config.OWNER_PHONE, message)
+    
+    async def _send_message(self, to_jid: str, text: str):
+        """Send message via WhatsApp client"""
+        if self.wa_client:
+            await self.wa_client.send_message(to_jid, text)
+        else:
+            logger.error("WA client not set")
+    
+    async def _send_image(self, to_jid: str, image_path, caption: str = ""):
+        """Send image via WhatsApp client"""
+        if self.wa_client:
+            await self.wa_client.send_image(to_jid, image_path, caption)
+        else:
+            logger.error("WA client not set")
+    
+    async def _send_error(self, to_jid: str, error_msg: str):
+        """Send formatted error message"""
+        formatted = WhatsAppFormatter.format_error(error_msg)
+        await self._send_message(to_jid, formatted)
+
+
+# Singleton instance
+message_handler = MessageHandler()
