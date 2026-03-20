@@ -1,0 +1,67 @@
+"""
+Configuration for WhatsApp Order Telegram Bot
+Semua credentials dibaca dari environment variables untuk keamanan
+"""
+import os
+from pathlib import Path
+from dotenv import load_dotenv
+
+# Load environment variables
+load_dotenv()
+
+# Base directory
+BASE_DIR = Path(__file__).parent.absolute()
+
+# Telegram API Credentials (dari environment)
+TELEGRAM_API_ID = int(os.getenv("TELEGRAM_API_ID", "0"))
+TELEGRAM_API_HASH = os.getenv("TELEGRAM_API_HASH", "")
+
+# Validasi credentials
+if not TELEGRAM_API_ID or not TELEGRAM_API_HASH:
+    raise ValueError("TELEGRAM_API_ID dan TELEGRAM_API_HASH harus diset di file .env")
+
+# Target bot
+TARGET_BOT = "@premiumisme_bot"
+
+# Session files
+SESSION_DIR = BASE_DIR / "sessions"
+SESSION_NAME = "tam_store_session"
+WA_SESSION_DIR = SESSION_DIR / "wa"
+WA_SESSION_NAME = "tam_store_wa"
+
+# Owner phone (dari environment)
+OWNER_PHONE = os.getenv("OWNER_PHONE", "")
+if not OWNER_PHONE:
+    raise ValueError("OWNER_PHONE harus diset di file .env")
+
+# Normalize phone format
+if not OWNER_PHONE.endswith("@s.whatsapp.net"):
+    OWNER_PHONE = f"{OWNER_PHONE}@s.whatsapp.net"
+
+# API Server
+API_HOST = os.getenv("API_HOST", "0.0.0.0")
+API_PORT = int(os.getenv("API_PORT", "8765"))
+
+# WhatsApp Bridge
+WA_BRIDGE_PORT = int(os.getenv("WA_BRIDGE_PORT", "3001"))
+WA_BRIDGE_URL = f"http://localhost:{WA_BRIDGE_PORT}"
+
+# Price markup
+PRICE_MARKUP = int(os.getenv("PRICE_MARKUP", "5000"))
+
+# QRIS
+QRIS_PATH = BASE_DIR / "qris.jpg"
+
+# Timeout
+BOT_RESPONSE_TIMEOUT = int(os.getenv("BOT_RESPONSE_TIMEOUT", "30"))
+
+# Logging
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
+LOG_FILE = BASE_DIR / "bot.log"
+
+# Database
+DATABASE_PATH = BASE_DIR / "tam_store.db"
+
+# Ensure directories
+SESSION_DIR.mkdir(exist_ok=True)
+WA_SESSION_DIR.mkdir(exist_ok=True)
