@@ -72,8 +72,28 @@ LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 LOG_DIR.mkdir(exist_ok=True)
 
 # Database
-DATABASE_PATH = BASE_DIR / "tam_store.db"
+DATABASE_PATH = BASE_DIR / "data" / "orders.db"
+DATABASE_TYPE = os.getenv("DB_TYPE", "sqlite")  # sqlite, mysql, or redis
 
-# Ensure directories
+# MySQL Configuration
+DB_HOST = os.getenv("DB_HOST", "localhost")
+DB_PORT = int(os.getenv("DB_PORT", "3306"))
+DB_USER = os.getenv("DB_USER", "root")
+DB_PASSWORD = os.getenv("DB_PASSWORD", "")
+DB_NAME = os.getenv("DB_NAME", "whatsapp_seller_db")
+DB_POOL_SIZE = int(os.getenv("DB_POOL_SIZE", "10"))
+DB_MAX_OVERFLOW = int(os.getenv("DB_MAX_OVERFLOW", "20"))
+
+# Redis Configuration
+REDIS_HOST = os.getenv("REDIS_HOST", "localhost")
+REDIS_PORT = int(os.getenv("REDIS_PORT", "6379"))
+REDIS_DATABASE = int(os.getenv("REDIS_DATABASE", "0"))
+REDIS_USERNAME = os.getenv("REDIS_USERNAME", "default")
+REDIS_PASSWORD = os.getenv("REDIS_PASSWORD", "")
+REDIS_SSL = os.getenv("REDIS_SSL", "false").lower() == "true"
+REDIS_POOL_SIZE = int(os.getenv("REDIS_POOL_SIZE", "10"))
+
+# Ensure database directory exists
+(BASE_DIR / "data").mkdir(exist_ok=True)
 SESSION_DIR.mkdir(exist_ok=True)
 WA_SESSION_DIR.mkdir(exist_ok=True)

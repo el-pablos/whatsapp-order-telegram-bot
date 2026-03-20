@@ -16,6 +16,8 @@ aiofiles>=23.2.1
 
 # Database
 aiosqlite>=0.19.0
+aiomysql>=0.2.0
+redis>=5.0.0
 
 # HTTP Client (untuk bridge ke Node.js)
 httpx>=0.26.0
