@@ -1,8 +1,10 @@
 """
 Message Handler - Routes and handles incoming WhatsApp messages
+Enhanced with comprehensive logging for monitoring and debugging
 """
 import logging
 import re
+import time
 from typing import Optional, Tuple, List
 
 import config
@@ -14,6 +16,23 @@ from models import Product
 from database import db
 
 logger = logging.getLogger(__name__)
+
+
+def mask_phone(phone: str) -> str:
+    """
+    Mask phone number for privacy in logs
+
+    Args:
+        phone: Phone number string
+
+    Returns:
+        Masked phone (e.g., 6282****1234)
+    """
+    # Remove @s.whatsapp.net suffix if present
+    clean = phone.replace("@s.whatsapp.net", "")
+    if len(clean) > 8:
+        return f"{clean[:4]}****{clean[-4:]}"
+    return "****" + clean[-4:] if len(clean) > 4 else "****"
 
 
 def normalize_phone(phone: str) -> str:
@@ -59,16 +78,25 @@ class MessageHandler:
     async def handle_message(self, sender_jid: str, message_text: str):
         """
         Main message handler - routes messages to appropriate functions
-        
+
         Args:
             sender_jid: Sender WhatsApp JID (e.g., 628221081993@s.whatsapp.net)
             message_text: Message text content
         """
+        start_time = time.time()
+        masked_sender = mask_phone(sender_jid)
+
         try:
-            logger.info(f"Message from {sender_jid}: {message_text}")
+            # Log incoming message (mask phone for privacy, truncate long messages)
+            msg_preview = message_text[:50] + "..." if len(message_text) > 50 else message_text
+            logger.info(f"RECV | From: {masked_sender} | Message: {msg_preview}")
 
             # Normalize message
             text = message_text.strip().lower()
+
+            # Detect and log command type
+            command_type = self._detect_command_type(text)
+            logger.debug(f"Processing command: {command_type} from {masked_sender}")
 
             # Handle /done command (owner only)
             if text.startswith("/done ") or text.startswith("done "):
@@ -105,10 +133,48 @@ class MessageHandler:
             else:
                 # Try to parse as product search or order
                 await self._handle_product_query(sender_jid, message_text)
-            
+
+            # Log processing time
+            elapsed = (time.time() - start_time) * 1000
+            logger.info(f"DONE | {command_type} | From: {masked_sender} | Time: {elapsed:.2f}ms")
+
         except Exception as e:
-            logger.error(f"Error handling message: {e}")
+            elapsed = (time.time() - start_time) * 1000
+            logger.error(
+                f"ERROR | From: {masked_sender} | Time: {elapsed:.2f}ms | "
+                f"Error: {type(e).__name__}: {e}",
+                exc_info=True
+            )
             await self._send_error(sender_jid, "Maaf, terjadi error. Coba lagi ya!")
+
+    def _detect_command_type(self, text: str) -> str:
+        """
+        Detect command type for logging purposes
+
+        Args:
+            text: Normalized message text
+
+        Returns:
+            Command type string for logging
+        """
+        if text.startswith("/done ") or text.startswith("done "):
+            return "CMD_DONE"
+        elif text.startswith("/status ") or text.startswith("status "):
+            return "CMD_STATUS"
+        elif text in ["/myorders", "/orders", "myorders", "orders"]:
+            return "CMD_MYORDERS"
+        elif text in ["/pending", "pending"]:
+            return "CMD_PENDING"
+        elif text in ["/help", "help", "bantuan", "?"]:
+            return "CMD_HELP"
+        elif text in ["start", "/start", "hi", "halo", "hello"]:
+            return "CMD_START"
+        elif text in ["katalog", "catalog", "produk", "list", "menu"]:
+            return "CMD_CATALOG"
+        elif text.startswith("order ") or text.startswith("pesan "):
+            return "CMD_ORDER"
+        else:
+            return "QUERY"
     
     async def _handle_start(self, sender_jid: str):
         """Handle start/greeting message"""
