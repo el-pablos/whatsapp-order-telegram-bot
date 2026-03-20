@@ -157,6 +157,29 @@ class WebhookHandler(BaseHTTPRequestHandler):
                 "queue_size": message_queue.size(),
                 "timestamp": datetime.now().isoformat(),
             })
+        elif self.path == "/metrics":
+            # Metrics endpoint untuk performance monitoring
+            try:
+                from metrics import metrics
+                metrics_data = metrics.get_all_metrics()
+                self._send_json_response(200, {
+                    "success": True,
+                    "message": "Performance metrics",
+                    "data": metrics_data
+                })
+            except ImportError:
+                self._send_json_response(503, {
+                    "success": False,
+                    "message": "Metrics module not available",
+                    "code": "METRICS_UNAVAILABLE"
+                })
+            except Exception as e:
+                logger.error(f"Error fetching metrics: {e}")
+                self._send_json_response(500, {
+                    "success": False,
+                    "message": "Error fetching metrics",
+                    "code": "INTERNAL_ERROR"
+                })
         elif self.path == "/messages":
             messages = message_queue.get_all()
             self._send_json_response(200, {
