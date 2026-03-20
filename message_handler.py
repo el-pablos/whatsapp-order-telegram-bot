@@ -11,6 +11,7 @@ from order_manager import order_manager
 from message_formatter import WhatsAppFormatter
 from product_parser import ProductParser
 from models import Product
+from database import db
 
 logger = logging.getLogger(__name__)
 
@@ -64,24 +65,43 @@ class MessageHandler:
             message_text: Message text content
         """
         try:
-            logger.info(f"📨 Message from {sender_jid}: {message_text}")
-            
+            logger.info(f"Message from {sender_jid}: {message_text}")
+
             # Normalize message
             text = message_text.strip().lower()
-            
-            # Handle commands
-            if text in ["start", "/start", "hi", "halo", "hello"]:
+
+            # Handle /done command (owner only)
+            if text.startswith("/done ") or text.startswith("done "):
+                await self._handle_done(sender_jid, message_text)
+
+            # Handle /status command
+            elif text.startswith("/status ") or text.startswith("status "):
+                await self._handle_status(sender_jid, message_text)
+
+            # Handle /myorders or /orders command
+            elif text in ["/myorders", "/orders", "myorders", "orders"]:
+                await self._handle_my_orders(sender_jid)
+
+            # Handle /pending command (owner only)
+            elif text in ["/pending", "pending"]:
+                await self._handle_pending_orders(sender_jid)
+
+            # Handle /help command
+            elif text in ["/help", "help", "bantuan", "?"]:
+                await self._handle_help(sender_jid)
+
+            # Handle start/greeting
+            elif text in ["start", "/start", "hi", "halo", "hello"]:
                 await self._handle_start(sender_jid)
-            
+
+            # Handle catalog request
             elif text in ["katalog", "catalog", "produk", "list", "menu"]:
                 await self._handle_catalog(sender_jid)
-            
-            elif text in ["help", "bantuan", "?"]:
-                await self._handle_help(sender_jid)
-            
+
+            # Handle order command
             elif text.startswith("order ") or text.startswith("pesan "):
                 await self._handle_order_command(sender_jid, message_text)
-            
+
             else:
                 # Try to parse as product search or order
                 await self._handle_product_query(sender_jid, message_text)
