@@ -1,0 +1,65 @@
+[Unit]
+Description=TAM Store Bot - Python Main Bot Service
+Documentation=https://github.com/yourusername/whatsapp-order-telegram-bot
+After=network-online.target
+Wants=network-online.target tam-store-wa-bridge.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/.openclaw/workspace/whatsapp-order-telegram-bot
+Environment="PATH=/root/.openclaw/workspace/whatsapp-order-telegram-bot/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment="PYTHONUNBUFFERED=1"
+Environment="NODE_ENV=production"
+
+# Load environment variables from .env file
+EnvironmentFile=/root/.openclaw/workspace/whatsapp-order-telegram-bot/.env
+
+# Start command
+ExecStart=/root/.openclaw/workspace/whatsapp-order-telegram-bot/venv/bin/python /root/.openclaw/workspace/whatsapp-order-telegram-bot/main.py
+
+# Restart policy
+Restart=always
+RestartSec=10s
+StartLimitInterval=5min
+StartLimitBurst=3
+
+# Logging
+StandardOutput=append:/root/.openclaw/workspace/whatsapp-order-telegram-bot/logs/bot-systemd.log
+StandardError=append:/root/.openclaw/workspace/whatsapp-order-telegram-bot/logs/bot-systemd-error.log
+
+# Security settings
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=false
+ReadWritePaths=/root/.openclaw/workspace/whatsapp-order-telegram-bot/sessions
+ReadWritePaths=/root/.openclaw/workspace/whatsapp-order-telegram-bot/data
+ReadWritePaths=/root/.openclaw/workspace/whatsapp-order-telegram-bot/logs
+ReadWritePaths=/root/.openclaw/workspace/whatsapp-order-telegram-bot/.pids
+
+# Resource limits
+MemoryLimit=512M
+CPUQuota=80%
+TasksMax=100
+
+# Timeouts
+TimeoutStartSec=60s
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=multi-user.target
+
+# =============================================================
+# Installation:
+#   sudo cp systemd/tam-store-bot.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable tam-store-bot.service
+#   sudo systemctl start tam-store-bot.service
+#
+# Commands:
+#   sudo systemctl status tam-store-bot
+#   sudo systemctl restart tam-store-bot
+#   sudo systemctl stop tam-store-bot
+#   sudo journalctl -u tam-store-bot -f
+# =============================================================
